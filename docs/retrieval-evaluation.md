@@ -35,6 +35,28 @@ Production ranking changes should add or update cases that represent the failure
 being fixed. Do not tune against the test set alone; split a larger real trace set
 into training and validation partitions before changing channel weights.
 
+## End-to-end benchmark
+
+`scripts/longmemeval` runs the whole engine on questions from
+[LongMemEval](https://huggingface.co/datasets/xiaowu0162/longmemeval-cleaned) (MIT).
+Download `longmemeval_s_cleaned.json`, point `DATABASE_URL` at a throwaway migrated
+database, and start with a dry run, which makes no provider calls:
+
+```bash
+uv run python -m scripts.longmemeval.run --data longmemeval_s_cleaned.json --dry-run
+```
+
+Without `--dry-run` the calls cost money. A local proxy caches every reply, so repeated
+requests are free, and refuses calls that could take the cache's total cost past
+`--max-usd`. The report shows where a wrong answer was lost: `evidence_stored` is the
+share of labelled evidence messages that produced a live memory, `evidence_retrieved`
+the share that reached the answer's context, and `accuracy` the share of answers judged
+correct.
+
+Scores are not comparable with published LongMemEval results. Each question keeps its
+evidence sessions but only a few unrelated ones, which is easier, and the judge is the
+configured Qwen model with our own prompt.
+
 ## PostgreSQL benchmark
 
 The database benchmark samples live embeddings, computes exact pgvector neighbors
