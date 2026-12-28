@@ -46,7 +46,7 @@ Memrise maps each of those to a concrete mechanism:
 | ------------------------------------------ | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | **Efficient storage & retrieval**          | Immutable episodes vs. versioned canonical memories; three retrieval channels (exact-lexical FTS, semantic pgvector, temporal graph) fused with Reciprocal Rank Fusion; per-channel candidate caps so cost is bounded.                                                     |
 | **Timely forgetting**                      | A background lifecycle job that expires memories past their validity interval, **decays usefulness on a 30-day half-life toward neutral**, resolves contested pairs, and supersedes facts through temporal reconciliation, history is preserved, never physically deleted. |
-| **Recall within a limited context window** | A **critical-memory reservation** (20% of the token budget, up to 3 `must_include` facts, packed first) plus a greedy token-budget packer and utility-aware ranking, so the constraints that matter survive even a small budget.                                           |
+| **Recall within a limited context window** | A **critical-memory reservation** (up to 3 `must_include` facts within 20% of the token budget, packed first; more when relevant) plus a greedy token-budget packer and utility-aware ranking, so the constraints that matter survive even a small budget.                 |
 
 ---
 
@@ -124,9 +124,13 @@ Candidate embeddings are computed in a single batched provider call (`embed_many
 
 - **ADD**: no related memory exists yet.
 - **REINFORCE**: same value again; adds evidence / confidence.
-- **SUPERSEDE**: a newer value replaces an older one (driven by temporal cues like "used to", "now instead of", "no longer", "switched from", "corrected"). The old version is retained as `superseded`, never deleted.
+- **SUPERSEDE**: a newer value replaces an older one (driven by temporal cues like "used to", "now instead of", "no longer", "switched from", "corrected"). Every other live version is retained as `superseded`, never deleted. An explicit `remember()` always supersedes: it is a direct instruction, not an inference to weigh.
 - **CONTEST**: a conflicting value arrives; both sides stay retrievable, ranked below settled facts, until resolved.
 - **NOOP**: provider marked the candidate as noise.
+
+**Secrets** (`write/secret_detection.py`): text that looks like a password, key, or token never becomes a memory, whatever sensitivity the model assigned. `remember()` answers `422 memory_rejected`; an extracted candidate is rejected and only the reason is kept.
+
+**Failure recovery**: candidates are applied independently, so one failure does not discard the rest, and the job retry resumes only what is missing. A job whose worker died is claimed again after `MEMRISE_JOB_LEASE_SECONDS` (default 900).
 
 Reconciliation is keyed on a memory's `subject`/`key`, so it would miss a restatement phrased under a different subject. To prevent that, the write path also runs a **scope-wide semantic nearest-neighbor check**: if a plain candidate is near-identical (by cosine) to an existing memory under a different subject/key, it reinforces that memory instead of creating a duplicate. Corrections and provider-flagged conflicts are exempt so they keep their own identity.
 
@@ -198,7 +202,7 @@ final_score =
 
 The labeled 120-query quality gate and filtered-HNSW benchmark are documented in [`docs/retrieval-evaluation.md`](docs/retrieval-evaluation.md). The database benchmark compares HNSW profiles to exact pgvector neighbors, records Recall@k and p50/p95 latency, captures `EXPLAIN ANALYZE`, and recommends a pgvectorscale trial only after the corpus and performance thresholds justify it.
 
-**Critical reservation + packing** is the answer to "recall critical memories within a limited context window." Before normal results are packed, `_select_critical` reserves **20% of the token budget** (`token_budget × 0.2`) for up to **3** `must_include` memories, ranked by query relevance. The greedy packer then emits **critical first**, then ranked normal memories, stopping at the budget. So even at a tiny budget, the non-negotiable constraints make it into context.
+**Critical reservation + packing** is the answer to "recall critical memories within a limited context window." Before normal results are packed, up to **3** `must_include` memories, ranked by query relevance, are packed within **20% of the token budget**. Further rules that match the query may extend this to **50%**, so normal memories always keep room. Ranked normal memories follow, then any remaining rules that still fit. A rule larger than the whole budget cannot be included; the trace records every rule that was considered and left out.
 
 Every retrieval persists a **trace** with each candidate's lexical/semantic/graph scores, usefulness, final rank, token count, and whether it was selected, the basis for both debugging and outcome learning.
 
@@ -219,7 +223,7 @@ flowchart LR
 
 - **Validity expiry**: memories with a `valid_until` in the past move to `expired` but remain queryable as history.
 - **Usefulness decay**: usefulness relaxes toward the neutral `0.5` on a **30-day half-life**: `factor = 0.5 ^ (elapsed / half_life)`. A memory must keep earning its rank through use, or it quietly fades in the ranking. Rows touched within the last 24h are skipped so decay runs are cheap no-ops.
-- **Contested resolution**: a contested pair settles once one side leads by a combined usefulness+confidence margin of `0.15`.
+- **Contested resolution**: contested versions settle on one winner once it leads every rival by a combined usefulness+confidence margin of `0.15`.
 - **Harmful archival**: feedback that drives usefulness to `≤ 0.05` expires the version outright.
 - **Graph hygiene**: due claims and projected edges expire alongside their memories.
 
@@ -237,8 +241,8 @@ After using retrieved context, an agent reports an outcome via `feedback`: **hel
 
 The same fact often arrives phrased many ways across turns and sessions ("Atlas switched to pnpm", "Atlas migrated its package manager to pnpm"). Reconciliation catches restatements under the same `subject`/`key`; everything else is handled by a layered dedup system so recall stays clean without ever losing information.
 
-1. **Write-time prevention** (synchronous): a scope-wide embedding nearest-neighbor at write time reinforces an existing memory instead of storing a near-identical restatement (see the write path).
-2. **Embedding merge** (periodic `DEDUPE_MEMORIES` job): clusters same-scope active memories by cosine similarity (single-linkage, so a chain of paraphrases collapses together) and supersedes the weaker members into the strongest survivor.
+1. **Write-time prevention** (synchronous): a scope-wide embedding nearest-neighbor at write time reinforces an existing memory instead of storing a near-identical restatement (see the write path). Similarity alone is not enough: if the numbers, names, negation, or a single swapped word differ (`learning/restatement.py`), the facts stay separate.
+2. **Embedding merge** (periodic `DEDUPE_MEMORIES` job): clusters same-scope active memories by cosine similarity (single-linkage, so a chain of paraphrases collapses together) and supersedes the weaker members into the strongest survivor. The same wording check applies to every pair.
 3. **LLM equivalence judge** (same job): text-embedding-v4 compresses paraphrases, so genuinely equivalent memories can score _lower_ than distinct same-topic facts and no threshold separates them. Pairs in an ambiguous similarity band are handed to an LLM judge (`duplicate_judge_v1`) that decides equivalence from the text itself; confirmed pairs merge. The judge is precision-first ("when unsure, keep both") and bounded to a capped number of pairs per scope per run to stay cheap.
 
 Every merge **supersedes**, never deletes: the weaker memory becomes `superseded` history pointing at its survivor. Contradictions are never merged; they stay separate for the contested lifecycle. Session `consolidate` also replays extraction and asks the model for cross-episode synthesis; deeper compression of episode clusters into higher-order lessons is not yet wired.
@@ -390,6 +394,10 @@ Pre-commit hooks run staged-file-aware Ruff, Prettier, ESLint/typecheck, and Pyr
 
 - Deduplication (see [above](#deduplication-and-consolidation)) merges near-duplicate memories but does not yet compress clusters of related episodes into higher-order lessons; contradiction handling stays with reconciliation and the contested lifecycle.
 - Capture, remember, retrieve, and respond require a configured Qwen API key, there is no in-app model fallback.
+- The wording check is a heuristic. It prefers keeping an extra memory over losing a fact, so a synonym ("short" and "brief") may leave two memories until the LLM judge merges them.
+- Secret detection is pattern-based and covers memories only. Raw episodes are stored as captured, so do not send credentials to `capture`.
+- Deduplication compares memories pairwise in Python, so it slows down sharply beyond a few thousand memories per scope. Raise `MEMRISE_JOB_LEASE_SECONDS` if a run can outlast the lease.
+- Retrieval quality with real embeddings has not been benchmarked (see [`docs/retrieval-evaluation.md`](docs/retrieval-evaluation.md)).
 - Qwen prompts are initial versions and need eval-driven refinement.
 - Authorization is a simple API key, intentionally not production-grade multi-tenant auth.
 - The inspector is a data-inspection tool, not a polished product UI.

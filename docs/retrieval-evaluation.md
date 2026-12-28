@@ -15,6 +15,16 @@ policy questions. The evaluation reports:
 - nDCG@10
 - p50 and p95 engine latency
 
+It runs twice, and neither run measures the real embedding model:
+
+- **Oracle embeddings**: every query vector points exactly at its labeled memory.
+  The perfect recall this reports proves only that fusion and ranking keep a correct
+  semantic match. It says nothing about how well Qwen embeddings find one.
+- **Lexical only**: embeddings carry no signal. Recall@10 is about 0.77, the floor
+  the engine reaches without semantic search.
+
+End-to-end quality with real embeddings and extraction has not been measured yet.
+
 Run it with:
 
 ```bash
