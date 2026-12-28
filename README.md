@@ -225,7 +225,7 @@ flowchart LR
 - **Usefulness decay**: usefulness relaxes toward the neutral `0.5` on a **30-day half-life**: `factor = 0.5 ^ (elapsed / half_life)`. A memory must keep earning its rank through use, or it quietly fades in the ranking. Rows touched within the last 24h are skipped so decay runs are cheap no-ops.
 - **Contested resolution**: contested versions settle on one winner once it leads every rival by a combined usefulness+confidence margin of `0.15`.
 - **Harmful archival**: feedback that drives usefulness to `≤ 0.05` expires the version outright.
-- **Graph hygiene**: due claims and projected edges expire alongside their memories.
+- **Graph hygiene**: claims end with the memory version that supports them, and projected edges end with their claim.
 
 The result: outdated facts stop winning retrieval **without** losing the audit trail of what the agent once believed and why it changed.
 
@@ -243,7 +243,7 @@ The same fact often arrives phrased many ways across turns and sessions ("Atlas 
 
 1. **Write-time prevention** (synchronous): a scope-wide embedding nearest-neighbor at write time reinforces an existing memory instead of storing a near-identical restatement (see the write path). Similarity alone is not enough: if the numbers, names, negation, or a single swapped word differ (`learning/restatement.py`), the facts stay separate.
 2. **Embedding merge** (periodic `DEDUPE_MEMORIES` job): clusters same-scope active memories by cosine similarity (single-linkage, so a chain of paraphrases collapses together) and supersedes the weaker members into the strongest survivor. The same wording check applies to every pair.
-3. **LLM equivalence judge** (same job): text-embedding-v4 compresses paraphrases, so genuinely equivalent memories can score _lower_ than distinct same-topic facts and no threshold separates them. Pairs in an ambiguous similarity band are handed to an LLM judge (`duplicate_judge_v1`) that decides equivalence from the text itself; confirmed pairs merge. The judge is precision-first ("when unsure, keep both") and bounded to a capped number of pairs per scope per run to stay cheap.
+3. **LLM equivalence judge** (same job): text-embedding-v4 compresses paraphrases, so genuinely equivalent memories can score _lower_ than distinct same-topic facts and no threshold separates them. Pairs in an ambiguous similarity band are handed to an LLM judge (`duplicate_judge_v1`) that decides equivalence from the text itself; confirmed pairs merge. The judge is precision-first ("when unsure, keep both") and bounded to a capped number of pairs per scope per run to stay cheap. Pairs it calls distinct are remembered in `distinct_memory_pairs`, so each pair is paid for once.
 
 Every merge **supersedes**, never deletes: the weaker memory becomes `superseded` history pointing at its survivor. Contradictions are never merged; they stay separate for the contested lifecycle. Session `consolidate` also replays extraction and asks the model for cross-episode synthesis; deeper compression of episode clusters into higher-order lessons is not yet wired.
 
@@ -396,7 +396,7 @@ Pre-commit hooks run staged-file-aware Ruff, Prettier, ESLint/typecheck, and Pyr
 - Capture, remember, retrieve, and respond require a configured Qwen API key, there is no in-app model fallback.
 - The wording check is a heuristic. It prefers keeping an extra memory over losing a fact, so a synonym ("short" and "brief") may leave two memories until the LLM judge merges them.
 - Secret detection is pattern-based and covers memories only. Raw episodes are stored as captured, so do not send credentials to `capture`.
-- Deduplication compares memories pairwise in Python, so it slows down sharply beyond a few thousand memories per scope. Raise `MEMRISE_JOB_LEASE_SECONDS` if a run can outlast the lease.
+- Deduplication compares every pair of memories in a scope inside PostgreSQL. A scope of 5,000 takes about 7 seconds, and the time grows with the square of the size. Raise `MEMRISE_JOB_LEASE_SECONDS` if a run can outlast the lease.
 - Retrieval quality with real embeddings has not been benchmarked (see [`docs/retrieval-evaluation.md`](docs/retrieval-evaluation.md)).
 - Qwen prompts are initial versions and need eval-driven refinement.
 - Authorization is a simple API key, intentionally not production-grade multi-tenant auth.
