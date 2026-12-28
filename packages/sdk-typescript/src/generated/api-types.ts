@@ -304,6 +304,11 @@ export interface components {
             /** Agent Id */
             agent_id: string;
             /**
+             * Asked At
+             * @description When the question is asked, with a timezone; defaults to now.
+             */
+            asked_at?: string | null;
+            /**
              * Graph Hops
              * @default 1
              */
@@ -395,6 +400,11 @@ export interface components {
             metadata?: {
                 [key: string]: unknown;
             };
+            /**
+             * Occurred At
+             * @description When this happened, with a timezone. Set it when importing history; it defaults to the time of capture.
+             */
+            occurred_at?: string | null;
         };
         /** CaptureRequest */
         CaptureRequest: {
@@ -469,6 +479,8 @@ export interface components {
             kind: components["schemas"]["EpisodeKind"];
             /** Namespace Id */
             namespace_id: string;
+            /** Occurred At */
+            occurred_at: string | null;
             /** Project Id */
             project_id: string | null;
             /** Session Id */
@@ -686,6 +698,11 @@ export interface components {
             type: components["schemas"]["MemoryType"];
             /** Usefulness Score */
             usefulness_score: number;
+            /**
+             * Valid From
+             * Format: date-time
+             */
+            valid_from: string;
             /** Valid Until */
             valid_until: string | null;
         };
@@ -722,6 +739,11 @@ export interface components {
             key: string;
             /** Namespace Id */
             namespace_id: string;
+            /**
+             * Occurred At
+             * @description When the fact became true, with a timezone; defaults to now.
+             */
+            occurred_at?: string | null;
             /** Project Id */
             project_id?: string | null;
             /** Source Episode Content */
@@ -888,6 +910,11 @@ export interface components {
             type: components["schemas"]["MemoryType"];
             /** Usefulness Score */
             usefulness_score: number;
+            /**
+             * Valid From
+             * Format: date-time
+             */
+            valid_from: string;
         };
         /** ValidationError */
         ValidationError: {

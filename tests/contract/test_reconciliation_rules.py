@@ -1,12 +1,14 @@
 """Reconciliation rules every MemoryStore implementation must share."""
 
-from datetime import timedelta
+from dataclasses import replace
+from datetime import UTC, datetime, timedelta
 from math import sqrt
 
 import pytest
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from memrise.core.enums import Criticality, MemoryStatus, MemoryType
+from memrise.core.errors import IdempotencyConflictError
 from memrise.core.models import CanonicalMemory, Scope
 from memrise.core.time import utc_now
 from memrise.ports.providers import EmbeddingVector, ExtractedMemoryCandidate
@@ -34,6 +36,7 @@ async def _apply(
     explicit: bool = False,
     confidence: float = 0.9,
     criticality: Criticality = Criticality.NORMAL,
+    occurred_at: datetime | None = None,
 ) -> CanonicalMemory | None:
     outcome = await store.apply_candidate(
         scope=scope,
@@ -50,6 +53,7 @@ async def _apply(
         source_episode_ids=[],
         embedding=_vector(similarity),
         explicit=explicit,
+        occurred_at=occurred_at,
     )
     return outcome.memory
 
@@ -178,3 +182,64 @@ async def test_session_episodes_are_listed_in_order(memory_store: StoreFixture) 
         namespace_id=scope.namespace_id, agent_id=scope.agent_id, session_id="session"
     )
     assert [episode.id for episode in episodes] == [early.id, late.id]
+
+
+MARCH = datetime(2023, 3, 1, tzinfo=UTC)
+MAY = datetime(2023, 5, 1, tzinfo=UTC)
+
+
+async def test_replaced_fact_ends_when_the_new_one_began(memory_store: StoreFixture) -> None:
+    store, _, _ = memory_store
+    scope = contract_scope()
+    old = await _apply(store, scope, "Atlas uses npm", explicit=True, occurred_at=MARCH)
+    new = await _apply(store, scope, "Atlas uses pnpm", explicit=True, occurred_at=MAY)
+
+    assert old is not None and new is not None
+    assert (old.version.valid_from, new.version.valid_from) == (MARCH, MAY)
+    retired = await store.get_memory_version_by_id(old.version.id)
+    assert retired is not None
+    assert retired.version.status == MemoryStatus.SUPERSEDED
+    assert retired.version.valid_until == MAY
+
+
+async def test_late_import_of_an_older_fact_keeps_the_newer_one(
+    memory_store: StoreFixture,
+) -> None:
+    store, _, _ = memory_store
+    scope = contract_scope()
+    await _apply(store, scope, "Atlas uses pnpm", occurred_at=MAY)
+
+    assert (
+        await _apply(store, scope, "Atlas now uses npm", similarity=0.5, occurred_at=MARCH) is None
+    )
+    assert [m.version.content for m in await _live(store, scope)] == ["Atlas uses pnpm"]
+
+
+async def test_two_values_from_the_same_moment_can_replace_each_other(
+    memory_store: StoreFixture,
+) -> None:
+    store, _, _ = memory_store
+    scope = contract_scope()
+    await _apply(store, scope, "Atlas uses npm", explicit=True, occurred_at=MAY)
+    await _apply(store, scope, "Atlas uses pnpm", explicit=True, occurred_at=MAY)
+
+    assert [m.version.content for m in await _live(store, scope)] == ["Atlas uses pnpm"]
+
+
+async def test_imported_episodes_keep_their_date_and_order(memory_store: StoreFixture) -> None:
+    from tests.builders.memory import capture_episode
+
+    store, _, _ = memory_store
+    scope = contract_scope()
+    for name, occurred_at in (("a", MAY), ("b", MARCH)):
+        episode = capture_episode(
+            scope=scope, episode_id=f"{scope.namespace_id}-{name}", idempotency_key=name
+        )
+        await store.save_episode(replace(episode, occurred_at=occurred_at))
+
+    episodes = await store.list_session_episodes(
+        namespace_id=scope.namespace_id, agent_id=scope.agent_id, session_id="session"
+    )
+    assert [episode.occurred_at for episode in episodes] == [MARCH, MAY]
+    with pytest.raises(IdempotencyConflictError):
+        await store.save_episode(replace(episodes[0], occurred_at=MAY))

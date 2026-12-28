@@ -39,6 +39,7 @@ class NewVersionPlan:
     supersede_existing_status: MemoryStatus | None
     new_version_status: MemoryStatus
     source_episode_ids: list[str]
+    valid_from: datetime
     valid_until: datetime | None
     now: datetime
 
@@ -73,6 +74,7 @@ class MemoryApplyService:
         latest_version_number: int = 0,
         restates_existing: bool = False,
         explicit: bool = False,
+        occurred_at: datetime | None = None,
     ) -> CandidateApplyPlan | None:
         """Plan how one candidate changes memory.
 
@@ -103,6 +105,15 @@ class MemoryApplyService:
                     source_episode_ids=list(source_episode_ids),
                 ),
             )
+
+        valid_from = min(occurred_at or now, now)
+        if (
+            existing is not None
+            and operation != MemoryOperation.ADD
+            and valid_from < existing.version.valid_from
+        ):
+            # Imported late: what is stored already describes a later moment.
+            return None
 
         valid_until = (
             datetime.fromisoformat(candidate.valid_until).astimezone(UTC)
@@ -146,6 +157,7 @@ class MemoryApplyService:
                 supersede_existing_status=supersede_existing_status,
                 new_version_status=new_version_status,
                 source_episode_ids=list(source_episode_ids),
+                valid_from=valid_from,
                 valid_until=valid_until,
                 now=now,
             ),
@@ -157,8 +169,13 @@ class MemoryApplyService:
         candidate: ExtractedMemoryCandidate,
         existing: CanonicalMemory | None,
         now: datetime,
+        explicit: bool = False,
     ) -> str:
-        decision = self._reconciler.decide(candidate=candidate, existing=existing, now=now)
+        decision = self._reconciler.decide(
+            candidate=candidate, existing=existing, now=now, explicit=explicit
+        )
+        if decision.operation != MemoryOperation.NOOP:
+            return "reconcile:older_than_current"
         return reconcile_skip_reason_from_text(decision.reason)
 
     def new_version_id(self) -> str:

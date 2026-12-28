@@ -1,3 +1,5 @@
+from datetime import UTC, datetime
+
 from memrise.learning.policy import DefaultFeedbackPolicy
 from memrise.ports.providers import AnswerResult
 from memrise.runtime.memory import Memrise
@@ -120,3 +122,14 @@ async def test_respond_can_answer_without_memory_context() -> None:
     assert completion.answer_calls[0]["query"] == "what's my name?"
     assert completion.answer_calls[0]["context"] == ""
     assert completion.answer_calls[0]["memories"] == []
+
+
+async def test_respond_tells_the_model_when_the_question_is_asked() -> None:
+    completion = MockCompletionProvider(result=no_memory_result())
+    asked_at = datetime(2023, 6, 1, tzinfo=UTC)
+
+    await _memrise(MemoryStoreStub(), completion).respond(
+        namespace_id="ns", agent_id="agent", query="How long ago?", asked_at=asked_at
+    )
+
+    assert completion.answer_calls[0]["asked_at"] == asked_at

@@ -64,6 +64,7 @@ async def ingest(memory: Memrise, question: Question, namespace: str) -> tuple[s
                     {
                         "kind": "user_message" if turn.role == "user" else "agent_message",
                         "content": turn.content[:50_000],
+                        "occurred_at": session.date,
                     }
                 ],
             )
@@ -93,7 +94,11 @@ async def ask(
     failures: int,
 ) -> Result:
     response = await memory.respond(
-        namespace_id=namespace, agent_id=AGENT_ID, user_id="user", query=question.text
+        namespace_id=namespace,
+        agent_id=AGENT_ID,
+        user_id="user",
+        query=question.text,
+        asked_at=question.date,
     )
     assert response.retrieval is not None
     selected = [*response.retrieval.critical, *response.retrieval.memories]

@@ -1,6 +1,6 @@
 from copy import deepcopy
 
-from sqlalchemy import select, text
+from sqlalchemy import func, select, text
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
@@ -20,6 +20,7 @@ def episode_payload_matches(existing: Episode, incoming: Episode) -> bool:
         and existing.user_id == incoming.user_id
         and existing.project_id == incoming.project_id
         and existing.metadata == incoming.metadata
+        and existing.occurred_at == incoming.occurred_at
     )
 
 
@@ -36,6 +37,7 @@ def episode_insert_mapping(episode: Episode) -> dict[str, object]:
         "metadata_": deepcopy(episode.metadata),
         "idempotency_key": episode.idempotency_key,
         "created_at": episode.created_at,
+        "occurred_at": episode.occurred_at,
     }
 
 
@@ -94,6 +96,7 @@ class PostgresEpisodeRepository:
                     metadata_=deepcopy(episode.metadata),
                     idempotency_key=episode.idempotency_key,
                     created_at=episode.created_at,
+                    occurred_at=episode.occurred_at,
                 )
             )
             return EpisodeSaveOutcome(episode=episode, created=True)
@@ -119,7 +122,11 @@ class PostgresEpisodeRepository:
                         EpisodeRow.agent_id == agent_id,
                         EpisodeRow.session_id == session_id,
                     )
-                    .order_by(EpisodeRow.created_at, EpisodeRow.id)
+                    .order_by(
+                        func.coalesce(EpisodeRow.occurred_at, EpisodeRow.created_at),
+                        EpisodeRow.created_at,
+                        EpisodeRow.id,
+                    )
                 )
             ).all()
             return [episode_from_row(row) for row in rows]

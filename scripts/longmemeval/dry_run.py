@@ -50,7 +50,7 @@ def _reply(content: str) -> str:
     quote = " ".join(text.split()[:25])
     return json.dumps(
         {
-            "schema_version": "memory_extraction_v1",
+            "schema_version": "memory_extraction_v2",
             "classification": {
                 "should_extract": True,
                 "durability": "durable",
@@ -71,7 +71,7 @@ def _reply(content: str) -> str:
                 }
             ],
             "model_name": "dry-run",
-            "prompt_version": "memory_extraction_v1",
+            "prompt_version": "memory_extraction_v2",
         }
     )
 

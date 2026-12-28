@@ -4,6 +4,7 @@ from datetime import datetime
 
 from memrise.consolidation.dedupe import merge_scope_duplicates
 from memrise.core.models import CanonicalMemory, Episode, Scope
+from memrise.core.time import describe_moment
 from memrise.ports.providers import (
     CompletionProvider,
     EmbeddingProvider,
@@ -83,7 +84,12 @@ class SessionConsolidationService:
         existing = await self._related_memories(scope, session_text)
         result = await self._completion_provider.consolidate_memories(
             episodes=[
-                {"id": episode.id, "kind": episode.kind.value, "content": episode.content}
+                {
+                    "id": episode.id,
+                    "kind": episode.kind.value,
+                    "occurred_at": describe_moment(episode.happened_at),
+                    "content": episode.content,
+                }
                 for episode in episodes
             ],
             existing_memories=[
@@ -93,6 +99,7 @@ class SessionConsolidationService:
                     "type": memory.identity.type.value,
                     "content": memory.version.content,
                     "status": memory.version.status.value,
+                    "stated_at": describe_moment(memory.version.valid_from),
                 }
                 for memory in existing
             ],
@@ -105,6 +112,8 @@ class SessionConsolidationService:
         )
 
         source_episode_ids = [episode.id for episode in episodes]
+        # The session's conclusions hold from its last episode on.
+        occurred_at = max(episode.happened_at for episode in episodes)
         accepted = [
             candidate
             for candidate in result.candidates
@@ -119,6 +128,7 @@ class SessionConsolidationService:
                 candidate=candidate,
                 source_episode_ids=source_episode_ids,
                 embedding=embedding,
+                occurred_at=occurred_at,
             )
             if outcome.memory is not None:
                 await self._store.schedule_graph_projection(

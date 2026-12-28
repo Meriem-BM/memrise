@@ -87,8 +87,9 @@ class ScriptedCompletionProvider:
         query: str,
         context: str,
         memories: list[dict[str, object]],
+        asked_at: datetime,
     ) -> AnswerResult:
-        del query, context, memories
+        del query, context, memories, asked_at
         return AnswerResult(
             answer="golden answer",
             model_name="golden",

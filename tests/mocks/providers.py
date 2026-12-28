@@ -1,4 +1,5 @@
 from dataclasses import dataclass, field
+from datetime import datetime
 
 from memrise.ports.providers import (
     AnswerResult,
@@ -85,12 +86,14 @@ class MockCompletionProvider(CompletionProvider):
         query: str,
         context: str,
         memories: list[dict[str, object]],
+        asked_at: datetime,
     ) -> AnswerResult:
         self.answer_calls.append(
             {
                 "query": query,
                 "context": context,
                 "memories": memories,
+                "asked_at": asked_at,
             }
         )
         return self.answer

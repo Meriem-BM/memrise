@@ -42,6 +42,7 @@ def episode_from_row(row: EpisodeRow) -> Episode:
         metadata=dict(row.metadata_),
         created_at=row.created_at,
         idempotency_key=row.idempotency_key,
+        occurred_at=row.occurred_at,
     )
 
 

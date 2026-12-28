@@ -65,5 +65,7 @@ class MemorySettings(BaseSettings):
     qwen_memory_model: str = Field(default="qwen3.6-flash", alias="QWEN_MEMORY_MODEL")
     qwen_embedding_model: str = Field(default="text-embedding-v4", alias="QWEN_EMBEDDING_MODEL")
     qwen_embedding_dimensions: int = Field(default=1024, alias="QWEN_EMBEDDING_DIMENSIONS")
+    # Hybrid models think unless told not to, and bill the reasoning as output tokens.
+    qwen_enable_thinking: bool = Field(default=False, alias="QWEN_ENABLE_THINKING")
     qwen_timeout_seconds: float = Field(default=30.0, alias="QWEN_TIMEOUT_SECONDS")
     qwen_max_retries: int = Field(default=2, alias="QWEN_MAX_RETRIES")

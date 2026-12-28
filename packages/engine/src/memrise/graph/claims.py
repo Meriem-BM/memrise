@@ -120,7 +120,17 @@ async def persist_graph_claims(
                 if rival.object_entity_id != object_entity_id
                 and rival.supporting_memory_version_id != projection.memory_version_id
             ]
-            if rivals:
+            newer = [rival for rival in rivals if rival.valid_from > projection.valid_from]
+            if newer and memory.version.status != MemoryStatus.CONTESTED:
+                # This statement was imported late; a later one already took its place.
+                latest = max(newer, key=lambda rival: rival.valid_from)
+                await store.supersede_claims_by_ids(
+                    namespace_id=projection.namespace_id,
+                    claim_ids=[claim.id],
+                    valid_until=extracted_at,
+                    superseded_by_claim_id=latest.id,
+                )
+            elif rivals:
                 rival_ids = [rival.id for rival in rivals]
                 if memory.version.status == MemoryStatus.CONTESTED:
                     await store.mark_claims_contradicted(
@@ -156,7 +166,7 @@ async def persist_graph_claims(
         superseded_claim_count = await store.supersede_claims_for_memory_version(
             namespace_id=projection.namespace_id,
             memory_version_id=projection.supersedes_version_id,
-            valid_until=projection.valid_from,
+            valid_until=extracted_at,
             superseded_by_claim_ids=superseded_by_map or None,
         )
 

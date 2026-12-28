@@ -1,3 +1,4 @@
+from datetime import datetime
 from enum import StrEnum
 from typing import Protocol
 
@@ -101,7 +102,7 @@ class ExtractedMemoryCandidate(BaseModel):
 class ExtractionResult(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
-    schema_version: str = Field(default="memory_extraction_v1")
+    schema_version: str = Field(default="memory_extraction_v2")
     classification: EpisodeClassification
     candidates: list[ExtractedMemoryCandidate] = Field(default_factory=list, max_length=20)
     model_name: str
@@ -125,7 +126,7 @@ class EmbeddingVector(BaseModel):
 class ConsolidationResult(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
-    schema_version: str = Field(default="consolidation_v1")
+    schema_version: str = Field(default="consolidation_v2")
     candidates: list[ExtractedMemoryCandidate] = Field(default_factory=list, max_length=20)
     model_name: str
     prompt_version: str
@@ -199,6 +200,7 @@ class CompletionProvider(Protocol):
         query: str,
         context: str,
         memories: list[dict[str, object]],
+        asked_at: datetime,
     ) -> AnswerResult: ...
 
 

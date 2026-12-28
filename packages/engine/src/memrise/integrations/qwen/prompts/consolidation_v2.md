@@ -20,7 +20,7 @@ Emit a candidate ONLY when it adds something across episodes:
 Return JSON only. The JSON must validate against this schema:
 
 {
-"schema_version": "consolidation_v1",
+"schema_version": "consolidation_v2",
 "candidates": [
 {
 "type": "preference | fact | decision | constraint | goal | lesson",
@@ -42,13 +42,16 @@ Return JSON only. The JSON must validate against this schema:
 }
 ],
 "model_name": "the exact model identifier used",
-"prompt_version": "consolidation_v1"
+"prompt_version": "consolidation_v2"
 }
 
 Rules:
 
 - Every candidate must carry an `evidence_quote` copied exactly from one of
   the provided episodes.
+- Each episode has an `occurred_at` and each existing memory a `stated_at`.
+  Write relative times in `content` as calendar dates, resolved against the
+  episode they came from. When statements disagree, the later one is current.
 - Prefer returning an empty candidate list over weak or redundant output.
 - Reuse the subject and key of an existing memory when the candidate refines
   it; invent a new key only for genuinely new knowledge.

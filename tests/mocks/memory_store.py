@@ -1,6 +1,6 @@
 from copy import deepcopy
 from dataclasses import dataclass, field, replace
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from itertools import combinations
 
 from memrise.consolidation.duplicates import MERGE_SIMILARITY_THRESHOLD
@@ -89,6 +89,7 @@ def make_memory(
     version_number: int = 1,
     structured_value: dict[str, object] | None = None,
     applicability: dict[str, object] | None = None,
+    valid_from: datetime | None = None,
     valid_until: datetime | None = None,
     supersedes_version_id: str | None = None,
     superseded_by_version_id: str | None = None,
@@ -119,7 +120,7 @@ def make_memory(
         importance=importance,
         criticality=criticality,
         usefulness_score=usefulness_score,
-        valid_from=now,
+        valid_from=valid_from or now,
         valid_until=valid_until,
         supersedes_version_id=supersedes_version_id,
         superseded_by_version_id=superseded_by_version_id,
@@ -166,6 +167,7 @@ class MemoryStoreStub:
                         or existing.user_id != episode.user_id
                         or existing.project_id != episode.project_id
                         or existing.metadata != episode.metadata
+                        or existing.occurred_at != episode.occurred_at
                     ):
                         msg = (
                             "idempotency key already used with a different capture payload: "
@@ -195,7 +197,9 @@ class MemoryStoreStub:
             and episode.agent_id == agent_id
             and episode.session_id == session_id
         ]
-        return sorted(episodes, key=lambda episode: (episode.created_at, episode.id))
+        return sorted(
+            episodes, key=lambda episode: (episode.happened_at, episode.created_at, episode.id)
+        )
 
     async def list_active_memories(
         self,
@@ -325,7 +329,7 @@ class MemoryStoreStub:
                     _with_version(
                         memory,
                         status=MemoryStatus.SUPERSEDED,
-                        valid_until=now,
+                        valid_until=max(now, memory.version.valid_from + timedelta(microseconds=1)),
                         superseded_by_version_id=replacement_id,
                     )
                 )
@@ -621,6 +625,7 @@ class MemoryStoreStub:
         source_episode_ids: list[str],
         embedding: EmbeddingVector,
         explicit: bool = False,
+        occurred_at: datetime | None = None,
     ) -> ApplyCandidateOutcome:
         existing = await self.find_current_memory(
             scope=scope,
@@ -668,6 +673,7 @@ class MemoryStoreStub:
             ),
             restates_existing=restates_existing,
             explicit=explicit,
+            occurred_at=occurred_at,
         )
         if plan is None:
             return ApplyCandidateOutcome(
@@ -675,6 +681,7 @@ class MemoryStoreStub:
                     candidate=candidate,
                     existing=existing,
                     now=_utc_now(),
+                    explicit=explicit,
                 ),
             )
         if plan.reinforce is not None and existing is not None:
@@ -719,6 +726,7 @@ class MemoryStoreStub:
             version_number=new_version.version_number,
             structured_value=dict(new_version.candidate.structured_value),
             applicability=dict(new_version.candidate.applicability),
+            valid_from=new_version.valid_from,
             valid_until=new_version.valid_until,
             supersedes_version_id=new_version.supersedes_version_id,
             embedding=list(new_version.embedding.values),
@@ -726,7 +734,7 @@ class MemoryStoreStub:
         )
         if new_version.supersede_existing_status == MemoryStatus.SUPERSEDED:
             self._retire_live_versions(
-                memory.identity.id, replacement_id=version_id, now=new_version.now
+                memory.identity.id, replacement_id=version_id, now=new_version.valid_from
             )
         elif new_version.supersede_existing_status == MemoryStatus.CONTESTED:
             assert existing is not None

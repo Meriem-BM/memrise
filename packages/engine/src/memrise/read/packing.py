@@ -62,4 +62,5 @@ class ContextPacker:
 
 
 def context_line(memory: CanonicalMemory) -> str:
-    return f"- {memory.version.content}"
+    """One memory with the UTC day it was stated, so the reader can place it in time."""
+    return f"- [{memory.version.valid_from:%Y-%m-%d}] {memory.version.content}"

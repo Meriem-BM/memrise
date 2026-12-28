@@ -66,13 +66,13 @@ All model access goes through the **Qwen adapter** (`packages/engine/src/memrise
 
 | Purpose                                | Default model       | Config (env)           | Notes                                                                                                                                                                                  |
 | -------------------------------------- | ------------------- | ---------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| **Memory extraction & classification** | `qwen3.6-flash`     | `QWEN_MEMORY_MODEL`    | Reads episode text, proposes candidate memories with type + criticality, emits validated JSON (`memory_extraction_v1` prompt).                                                         |
-| **Session consolidation**              | `qwen3.6-flash`     | `QWEN_MEMORY_MODEL`    | Replays a session's episodes to consolidate durable knowledge (`consolidation_v1` prompt).                                                                                             |
-| **Agent answer generation**            | `qwen3.6-flash`     | `QWEN_MEMORY_MODEL`    | `POST /v1/agent/respond`: answers a query grounded in retrieved memories (`agent_answer_v1` prompt).                                                                                   |
+| **Memory extraction & classification** | `qwen3.6-flash`     | `QWEN_MEMORY_MODEL`    | Reads episode text, proposes candidate memories with type + criticality, emits validated JSON (`memory_extraction_v2` prompt).                                                         |
+| **Session consolidation**              | `qwen3.6-flash`     | `QWEN_MEMORY_MODEL`    | Replays a session's episodes to consolidate durable knowledge (`consolidation_v2` prompt).                                                                                             |
+| **Agent answer generation**            | `qwen3.6-flash`     | `QWEN_MEMORY_MODEL`    | `POST /v1/agent/respond`: answers a query grounded in retrieved memories (`agent_answer_v2` prompt).                                                                                   |
 | **Duplicate equivalence judge**        | `qwen3.6-flash`     | `QWEN_MEMORY_MODEL`    | Decides whether two ambiguous memories state the same thing when embeddings can't (`duplicate_judge_v1` prompt).                                                                       |
 | **Embeddings**                         | `text-embedding-v4` | `QWEN_EMBEDDING_MODEL` | **1024 dimensions** (`QWEN_EMBEDDING_DIMENSIONS`), stored in a pgvector column and used for the semantic retrieval channel. Batched on the write path and cached for repeated queries. |
 
-Connection is configured with `ALIBABA_CLOUD_API_KEY` and `ALIBABA_CLOUD_BASE_URL`; calls use a 30s timeout (`QWEN_TIMEOUT_SECONDS`) and up to 2 retries (`QWEN_MAX_RETRIES`). Every stored memory version records the `embedding_model` and the extraction `model_name` / `prompt_version` for provenance.
+Connection is configured with `ALIBABA_CLOUD_API_KEY` and `ALIBABA_CLOUD_BASE_URL`; calls use a 30s timeout (`QWEN_TIMEOUT_SECONDS`) and up to 2 retries (`QWEN_MAX_RETRIES`). Hybrid Qwen models reason before answering by default and bill that as output, so Memrise turns it off unless `QWEN_ENABLE_THINKING=true`. Every stored memory version records the `embedding_model` and the extraction `model_name` / `prompt_version` for provenance.
 
 ---
 
@@ -164,7 +164,7 @@ flowchart TB
   PACK --> TRACE[(Retrieval trace<br/>per-item scores + tokens)]
 ```
 
-**Channels** (`read/retrieval.py`)
+**Channels** (`read/channels.py`)
 
 | Channel               | Technology                                                                                             | Retrieval role                                                                                                                             |
 | --------------------- | ------------------------------------------------------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------ |
@@ -265,6 +265,8 @@ stateDiagram-v2
   superseded --> [*]: retained as history
   expired --> [*]: retained as history
 ```
+
+**Dates.** Each capture event accepts an optional `occurred_at`, which matters when importing history; without it the capture time is used. Extraction resolves relative times ("yesterday") against it, the memory's `valid_from` keeps it, and every context line starts with that day. `POST /v1/agent/respond` accepts `asked_at` for questions such as "how long ago". A fact older than the live value never replaces it.
 
 Statuses: `candidate → active → {superseded | contested | expired | deleted}`. Superseded and expired versions are **kept**, retrieval filters them out of live results but they remain for explanation and audit.
 
@@ -399,6 +401,8 @@ Pre-commit hooks run staged-file-aware Ruff, Prettier, ESLint/typecheck, and Pyr
 - Deduplication compares every pair of memories in a scope inside PostgreSQL. A scope of 5,000 takes about 7 seconds, and the time grows with the square of the size. Raise `MEMRISE_JOB_LEASE_SECONDS` if a run can outlast the lease.
 - Retrieval quality with real embeddings has not been benchmarked (see [`docs/retrieval-evaluation.md`](docs/retrieval-evaluation.md)).
 - Qwen prompts are initial versions and need eval-driven refinement.
+- Dates are kept in UTC, so "yesterday" can be off by a day for messages sent near midnight elsewhere.
+- When history is imported out of order, an older value that conflicts with a newer one is not added to the memory's version history. Its episode and rejected candidate are kept.
 - Authorization is a simple API key, intentionally not production-grade multi-tenant auth.
 - The inspector is a data-inspection tool, not a polished product UI.
 

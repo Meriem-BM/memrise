@@ -10,7 +10,7 @@ test("console runs a full agent turn", async ({ page }) => {
         body: JSON.stringify({
           answer: "I do not know from this turn alone.",
           model_name: "qwen3.6-flash",
-          prompt_version: "agent_answer_v1",
+          prompt_version: "agent_answer_v2",
           memory_enabled: false,
           retrieval: null,
         }),
@@ -23,7 +23,7 @@ test("console runs a full agent turn", async ({ page }) => {
       body: JSON.stringify({
         answer: "Atlas uses pnpm for dependencies.",
         model_name: "qwen3.6-flash",
-        prompt_version: "agent_answer_v1",
+        prompt_version: "agent_answer_v2",
         memory_enabled: true,
         retrieval: {
           retrieval_id: "retrieval_1",
@@ -149,7 +149,7 @@ test("console runs a full agent turn", async ({ page }) => {
   ).toBeVisible();
   await expect(page.getByText("Memrise on").first()).toBeVisible();
   await expect(page.getByText("Atlas uses pnpm for dependencies.").first()).toBeVisible();
-  await expect(page.getByText("qwen3.6-flash · agent_answer_v1 · Memrise on")).toBeVisible();
+  await expect(page.getByText("qwen3.6-flash · agent_answer_v2 · Memrise on")).toBeVisible();
   await expect(page.getByText("lexical")).toBeVisible();
   await expect(
     page.getByText(

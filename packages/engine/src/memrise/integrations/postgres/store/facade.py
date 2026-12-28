@@ -201,6 +201,7 @@ class PostgresMemoryStore:
         source_episode_ids: list[str],
         embedding: EmbeddingVector,
         explicit: bool = False,
+        occurred_at: datetime | None = None,
     ) -> ApplyCandidateOutcome:
         return await self._reconciliation.apply_candidate(
             scope=scope,
@@ -208,6 +209,7 @@ class PostgresMemoryStore:
             source_episode_ids=source_episode_ids,
             embedding=embedding,
             explicit=explicit,
+            occurred_at=occurred_at,
         )
 
     async def list_candidate_stages_for_episode(

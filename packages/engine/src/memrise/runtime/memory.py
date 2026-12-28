@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+from datetime import datetime
 from typing import Any
 
 from memrise.consolidation.session_consolidation import consolidation_job_key
@@ -177,6 +178,7 @@ class Memrise:
                 kind=event.kind,
                 content=event.content,
                 metadata=event.metadata,
+                occurred_at=event.occurred_at,
                 created_at=self._clock.now(),
                 idempotency_key=request.idempotency_key,
             )
@@ -206,6 +208,7 @@ class Memrise:
         source_episode_metadata: dict[str, Any] | None = None,
         graph_relations: list[dict[str, object]] | None = None,
         valid_until: str | None = None,
+        occurred_at: datetime | None = None,
     ) -> RememberResponse:
         request = RememberRequest.model_validate(
             {
@@ -226,6 +229,7 @@ class Memrise:
                 "source_episode_metadata": source_episode_metadata or {},
                 "graph_relations": graph_relations or [],
                 "valid_until": valid_until,
+                "occurred_at": occurred_at,
             }
         )
         memory, source_episode_id = await self._write.remember(request, self._clock.now())
@@ -296,6 +300,7 @@ class Memrise:
         limit: int = 10,
         graph_hops: int = 1,
         use_memory: bool = True,
+        asked_at: datetime | None = None,
     ) -> AgentRespondResponse:
         request = AgentRespondRequest.model_validate(
             {
@@ -309,13 +314,16 @@ class Memrise:
                 "limit": limit,
                 "graph_hops": graph_hops,
                 "use_memory": use_memory,
+                "asked_at": asked_at,
             }
         )
+        asked = request.asked_at or self._clock.now()
         if not request.use_memory:
             answer = await self._completion_provider.answer_question(
                 query=request.query,
                 context="",
                 memories=[],
+                asked_at=asked,
             )
             return AgentRespondResponse(
                 answer=answer.answer,
@@ -324,7 +332,7 @@ class Memrise:
                 memory_enabled=False,
                 retrieval=None,
             )
-        retrieval = await self.retrieve(**request.model_dump(exclude={"use_memory"}))
+        retrieval = await self.retrieve(**request.model_dump(exclude={"use_memory", "asked_at"}))
         answer = await self._completion_provider.answer_question(
             query=retrieval.query,
             context=retrieval.context,
@@ -332,6 +340,7 @@ class Memrise:
                 memory.model_dump(mode="json")
                 for memory in [*retrieval.critical, *retrieval.memories]
             ],
+            asked_at=asked,
         )
         return AgentRespondResponse(
             answer=answer.answer,

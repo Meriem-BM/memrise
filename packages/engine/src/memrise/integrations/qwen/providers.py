@@ -1,4 +1,5 @@
 import json
+from datetime import datetime
 from pathlib import Path
 
 from openai import (
@@ -12,6 +13,7 @@ from openai import (
 from openai.types.chat import ChatCompletionMessageParam
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
+from memrise.core.time import describe_moment
 from memrise.integrations.qwen.errors import QwenProviderError
 from memrise.ports.providers import (
     AnswerResult,
@@ -30,11 +32,14 @@ from memrise.ports.providers import (
 from memrise.runtime.settings import MemorySettings
 
 PROMPT_DIR = Path(__file__).parent / "prompts"
-MEMORY_EXTRACTION_PROMPT_VERSION = "memory_extraction_v1"
-CONSOLIDATION_PROMPT_VERSION = "consolidation_v1"
-AGENT_ANSWER_PROMPT_VERSION = "agent_answer_v1"
+MEMORY_EXTRACTION_PROMPT_VERSION = "memory_extraction_v2"
+CONSOLIDATION_PROMPT_VERSION = "consolidation_v2"
+AGENT_ANSWER_PROMPT_VERSION = "agent_answer_v2"
 DUPLICATE_JUDGE_PROMPT_VERSION = "duplicate_judge_v1"
 MEMORY_RERANK_PROMPT_VERSION = "memory_rerank_v1"
+
+# Reported with status 400 or 403, depending on the model.
+QUOTA_CODES = frozenset({"AllocationQuota.FreeTierOnly", "insufficient_quota"})
 
 
 class _JudgeVerdicts(BaseModel):
@@ -88,6 +93,7 @@ class QwenMemoryReranker(Reranker):
                     },
                 ],
                 response_format={"type": "json_object"},
+                extra_body=_thinking_mode(self._settings),
             )
             parsed = _RerankOrder.model_validate_json(completion.choices[0].message.content or "{}")
         except (OpenAIError, QwenProviderError) as exc:
@@ -219,6 +225,7 @@ class QwenCompletionProvider(CompletionProvider):
         query: str,
         context: str,
         memories: list[dict[str, object]],
+        asked_at: datetime,
     ) -> AnswerResult:
         client = _require_client(self._client)
         try:
@@ -233,11 +240,13 @@ class QwenCompletionProvider(CompletionProvider):
                                 "query": query,
                                 "context": context,
                                 "memories": memories,
+                                "current_time": describe_moment(asked_at),
                             },
                             ensure_ascii=False,
                         ),
                     },
                 ],
+                extra_body=_thinking_mode(self._settings),
             )
         except OpenAIError as exc:
             raise _provider_error(exc, "answer") from exc
@@ -268,6 +277,7 @@ class QwenCompletionProvider(CompletionProvider):
                 model=self._settings.qwen_memory_model,
                 messages=messages,
                 response_format={"type": "json_object"},
+                extra_body=_thinking_mode(self._settings),
             )
             content = completion.choices[0].message.content or "{}"
             try:
@@ -345,10 +355,14 @@ def _client_from_settings(settings: MemorySettings) -> AsyncOpenAI | None:
     )
 
 
+def _thinking_mode(settings: MemorySettings) -> dict[str, bool]:
+    return {"enable_thinking": settings.qwen_enable_thinking}
+
+
 def _provider_error(exc: OpenAIError, task: str) -> QwenProviderError:
     if isinstance(exc, AuthenticationError):
         return QwenProviderError(f"Qwen {task} authentication failed; verify ALIBABA_CLOUD_API_KEY")
-    if isinstance(exc, PermissionDeniedError):
+    if isinstance(exc, PermissionDeniedError) or getattr(exc, "code", None) in QUOTA_CODES:
         return QwenProviderError(
             f"Qwen {task} denied: likely an exhausted quota or plan limit; "
             "check your Alibaba Cloud Model Studio billing"

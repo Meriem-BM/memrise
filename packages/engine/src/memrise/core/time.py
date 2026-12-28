@@ -5,6 +5,11 @@ def utc_now() -> datetime:
     return datetime.now(UTC)
 
 
+def describe_moment(value: datetime) -> str:
+    """A UTC time as a model should read it, with the weekday so "last Friday" resolves."""
+    return value.astimezone(UTC).strftime("%A %Y-%m-%d %H:%M UTC")
+
+
 def require_utc(value: datetime) -> datetime:
     if value.tzinfo is None:
         msg = "timestamp must be timezone-aware"

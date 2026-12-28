@@ -42,6 +42,7 @@ export function toCaptureBody(input: CaptureInput): CaptureBody {
         kind: event.kind,
         content: event.content,
         metadata: event.metadata,
+        occurred_at: event.occurredAt,
       }),
     ),
   }) as CaptureBody;
@@ -74,6 +75,7 @@ export function toRememberBody(input: RememberInput): RememberBody {
       }),
     ),
     valid_until: input.validUntil,
+    occurred_at: input.occurredAt,
   }) as RememberBody;
 }
 
@@ -103,6 +105,7 @@ export function toRespondBody(input: RespondInput): RespondBody {
     limit: input.limit,
     graph_hops: input.graphHops,
     use_memory: input.useMemory,
+    asked_at: input.askedAt,
   }) as RespondBody;
 }
 

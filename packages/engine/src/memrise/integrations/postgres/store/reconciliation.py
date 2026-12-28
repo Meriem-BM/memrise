@@ -64,6 +64,7 @@ class PostgresReconciliationRepository:
         source_episode_ids: list[str],
         embedding: EmbeddingVector,
         explicit: bool = False,
+        occurred_at: datetime | None = None,
     ) -> ApplyCandidateOutcome:
         now = utc_now()
         subject, key = candidate.subject, candidate.key
@@ -100,11 +101,12 @@ class PostgresReconciliationRepository:
                 latest_version_number=await _latest_version_number(session, existing),
                 restates_existing=restates_existing,
                 explicit=explicit,
+                occurred_at=occurred_at,
             )
             if plan is None:
                 return ApplyCandidateOutcome(
                     skip_reason=self._apply_service.noop_skip_reason(
-                        candidate=candidate, existing=existing, now=now
+                        candidate=candidate, existing=existing, now=now, explicit=explicit
                     ),
                 )
             if plan.reinforce is not None and existing is not None:
@@ -165,7 +167,11 @@ class PostgresReconciliationRepository:
         retired_ids: list[str] = []
         if plan.supersede_existing_status == MemoryStatus.SUPERSEDED:
             retired_ids = await retire_live_versions(
-                session, memory_id=memory_row.id, keep_id=None, now=now
+                session,
+                memory_id=memory_row.id,
+                keep_id=None,
+                now=now,
+                ended_at=plan.valid_from,
             )
         elif plan.supersede_existing_status == MemoryStatus.CONTESTED:
             await session.execute(
@@ -185,7 +191,7 @@ class PostgresReconciliationRepository:
             importance=candidate.importance,
             criticality=candidate.criticality.value,
             usefulness_score=0.5,
-            valid_from=now,
+            valid_from=plan.valid_from,
             valid_until=plan.valid_until,
             supersedes_version_id=plan.supersedes_version_id,
             embedding=embedding.values,

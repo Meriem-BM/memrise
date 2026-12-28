@@ -72,6 +72,7 @@ async def to_retrieved_memory(
         selected_for_context=selected,
         provenance_episode_ids=[source.episode_id for source in sources],
         explanation={"scope": asdict(memory.identity.scope)},
+        valid_from=memory.version.valid_from,
     )
 
 

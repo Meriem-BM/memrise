@@ -87,3 +87,31 @@ async def test_functional_predicate_supersedes_rival_object() -> None:
     assert len(active) == 1
     assert len(superseded) == 1
     assert superseded[0].superseded_by_claim_id == active[0].id
+
+
+async def test_late_import_does_not_replace_a_newer_graph_fact() -> None:
+    claim_store = GraphClaimStoreStub()
+    service = build_graph_projection_service(
+        graph_repository=GraphRepositoryStub(), claim_store=claim_store
+    )
+    for version_id, target, stated in (("v_may", "cluster-b", 5), ("v_march", "cluster-a", 3)):
+        memory = make_memory(
+            memory_id=f"mem_{version_id}",
+            version_id=version_id,
+            content=f"checkout-service deploys on {target}.",
+            valid_from=datetime(2023, stated, 1, tzinfo=UTC),
+        )
+        relation = ExtractedGraphRelation(
+            source="checkout-service",
+            source_type="Component",
+            relation="DEPLOYS_ON",
+            target=target,
+            target_type="System",
+        )
+        await service.project_memory(memory=memory, relations=[relation])
+
+    status = {c.supporting_memory_version_id: c.status for c in claim_store.claims.values()}
+    assert status == {
+        "v_may": GraphClaimStatus.ACTIVE,
+        "v_march": GraphClaimStatus.SUPERSEDED,
+    }

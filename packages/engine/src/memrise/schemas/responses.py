@@ -44,6 +44,7 @@ class RetrievedMemory(BaseModel):
     selected_for_context: bool
     provenance_episode_ids: list[str]
     explanation: dict[str, Any]
+    valid_from: datetime
 
 
 class RetrieveResponse(BaseModel):
@@ -104,6 +105,7 @@ class MemorySummary(BaseModel):
     criticality: Criticality
     usefulness_score: float
     created_at: datetime
+    valid_from: datetime
     valid_until: datetime | None
 
 
@@ -218,6 +220,7 @@ class EpisodeSummary(BaseModel):
     user_id: str | None
     project_id: str | None
     created_at: datetime
+    occurred_at: datetime | None
 
 
 class CandidateStageSummary(BaseModel):

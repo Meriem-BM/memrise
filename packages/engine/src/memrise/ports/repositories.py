@@ -123,8 +123,13 @@ class MemoryStore(Protocol):
         source_episode_ids: list[str],
         embedding: EmbeddingVector,
         explicit: bool = False,
+        occurred_at: datetime | None = None,
     ) -> ApplyCandidateOutcome:
-        """Reconcile a candidate; ``explicit`` writes replace the current value."""
+        """Reconcile a candidate; ``explicit`` writes replace the current value.
+
+        ``occurred_at`` is when the fact was stated, defaulting to now. A candidate older
+        than the live value never replaces or contests it.
+        """
         ...
 
     async def list_candidate_stages_for_episode(

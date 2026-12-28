@@ -1,4 +1,4 @@
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 
 from memrise.core.enums import Criticality, MemoryOperation, MemoryStatus, MemoryType
 from memrise.core.models import Scope
@@ -52,6 +52,7 @@ def _candidate(
 
 def test_paraphrase_reinforces_instead_of_contesting() -> None:
     existing = make_memory(
+        valid_from=NOW - timedelta(days=1),
         content="Atlas uses pnpm as the package manager.",
         embedding=BASE,
     )
@@ -72,6 +73,7 @@ def test_paraphrase_reinforces_instead_of_contesting() -> None:
 
 def test_dissimilar_conflict_still_contests() -> None:
     existing = make_memory(
+        valid_from=NOW - timedelta(days=1),
         content="Atlas uses pnpm as the package manager.",
         embedding=BASE,
     )
@@ -91,6 +93,7 @@ def test_dissimilar_conflict_still_contests() -> None:
 
 def test_provider_flagged_conflict_is_never_reclassified() -> None:
     existing = make_memory(
+        valid_from=NOW - timedelta(days=1),
         content="Atlas uses pnpm as the package manager.",
         embedding=BASE,
     )
@@ -113,6 +116,7 @@ def test_provider_flagged_conflict_is_never_reclassified() -> None:
 
 def test_structured_value_mismatch_is_never_reclassified() -> None:
     existing = make_memory(
+        valid_from=NOW - timedelta(days=1),
         content="Atlas uses pnpm as the package manager.",
         structured_value={"value": "pnpm"},
         embedding=BASE,
@@ -135,7 +139,11 @@ def test_structured_value_mismatch_is_never_reclassified() -> None:
 
 
 def test_missing_existing_embedding_falls_back_to_contest() -> None:
-    existing = make_memory(content="Atlas uses pnpm as the package manager.", embedding=None)
+    existing = make_memory(
+        valid_from=NOW - timedelta(days=1),
+        content="Atlas uses pnpm as the package manager.",
+        embedding=None,
+    )
     plan = _service().plan_candidate(
         scope=SCOPE,
         candidate=_candidate(content="pnpm is the package manager for Atlas."),

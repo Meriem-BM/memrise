@@ -51,9 +51,17 @@ class Episode:
     project_id: str | None = None
     metadata: JsonObject = field(default_factory=dict)
     idempotency_key: str | None = None
+    # When it happened, if the caller said so. created_at is when it was stored.
+    occurred_at: datetime | None = None
 
     def __post_init__(self) -> None:
         require_utc(self.created_at)
+        if self.occurred_at is not None:
+            require_utc(self.occurred_at)
+
+    @property
+    def happened_at(self) -> datetime:
+        return self.occurred_at or self.created_at
 
 
 @dataclass(frozen=True, slots=True)

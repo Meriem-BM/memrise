@@ -10,6 +10,7 @@ from memrise.core.models import (
     MemoryCandidateStage,
     Scope,
 )
+from memrise.core.time import describe_moment
 from memrise.graph.relations import route_schema_packs
 from memrise.graph.schema import InMemoryGraphSchemaRegistry, schema_pack_context
 from memrise.ports.ids import IdGenerator
@@ -111,6 +112,7 @@ class WriteService:
                     content=request.source_episode_content,
                     metadata=request.source_episode_metadata,
                     created_at=now,
+                    occurred_at=request.occurred_at,
                 )
             )
         outcome = await self._store.apply_candidate(
@@ -124,6 +126,7 @@ class WriteService:
             source_episode_ids=[source_episode_id] if source_episode_id else [],
             embedding=embedding,
             explicit=True,
+            occurred_at=request.occurred_at,
         )
         memory = outcome.memory
         if memory is None:
@@ -275,6 +278,7 @@ class WriteService:
                     candidate=candidate,
                     source_episode_ids=[episode.id],
                     embedding=embedding,
+                    occurred_at=episode.happened_at,
                 )
                 version_id, job_id = await self._finalize_candidate_stage(
                     stage_id=stage_id,
@@ -313,6 +317,7 @@ class WriteService:
             "agent_id": episode.agent_id,
             "session_id": episode.session_id,
             "project_id": episode.project_id,
+            "occurred_at": describe_moment(episode.happened_at),
             "active_schema_packs": schema_pack_context([route.pack for route in routes]),
         }
 

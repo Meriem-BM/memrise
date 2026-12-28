@@ -227,3 +227,24 @@ async def test_large_scope_sends_only_related_memories() -> None:
     sent = call["existing_memories"]
     assert isinstance(sent, list)
     assert 0 < len(sent) <= EXISTING_MEMORY_LIMIT
+
+
+async def test_consolidation_dates_episodes_and_conclusions() -> None:
+    said_at = datetime(2023, 5, 30, tzinfo=UTC)
+    store = MemoryStoreStub()
+    quote = "Clearing the cache fixed it."
+    store.episodes = {"ep_1": replace(_episode("ep_1", quote), occurred_at=said_at)}
+    provider = MockCompletionProvider(
+        result=no_memory_result(),
+        consolidation=ConsolidationResult(
+            candidates=[_candidate(content="Clear the cache first.", evidence_quote=quote)],
+            model_name="mock",
+            prompt_version="consolidation_v2",
+        ),
+    )
+
+    await _service(store, provider).consolidate_session(_request(), NOW)
+
+    (sent,) = provider.consolidation_calls[0]["episodes"]  # type: ignore[misc]
+    assert sent["occurred_at"] == "Tuesday 2023-05-30 00:00 UTC"
+    assert [memory.version.valid_from for memory in store.memories] == [said_at]

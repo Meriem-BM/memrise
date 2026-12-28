@@ -10,6 +10,19 @@
             "title": "Agent Id",
             "type": "string"
           },
+          "asked_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "When the question is asked, with a timezone; defaults to now.",
+            "title": "Asked At"
+          },
           "graph_hops": {
             "default": 1,
             "maximum": 2.0,
@@ -273,6 +286,19 @@
             "additionalProperties": true,
             "title": "Metadata",
             "type": "object"
+          },
+          "occurred_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "When this happened, with a timezone. Set it when importing history; it defaults to the time of capture.",
+            "title": "Occurred At"
           }
         },
         "required": ["kind", "content"],
@@ -485,6 +511,18 @@
             "title": "Namespace Id",
             "type": "string"
           },
+          "occurred_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Occurred At"
+          },
           "project_id": {
             "anyOf": [
               {
@@ -521,7 +559,8 @@
           "content",
           "user_id",
           "project_id",
-          "created_at"
+          "created_at",
+          "occurred_at"
         ],
         "title": "EpisodeSummary",
         "type": "object"
@@ -1106,6 +1145,11 @@
             "title": "Usefulness Score",
             "type": "number"
           },
+          "valid_from": {
+            "format": "date-time",
+            "title": "Valid From",
+            "type": "string"
+          },
           "valid_until": {
             "anyOf": [
               {
@@ -1130,6 +1174,7 @@
           "criticality",
           "usefulness_score",
           "created_at",
+          "valid_from",
           "valid_until"
         ],
         "title": "MemorySummary",
@@ -1197,6 +1242,19 @@
             "minLength": 1,
             "title": "Namespace Id",
             "type": "string"
+          },
+          "occurred_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "When the fact became true, with a timezone; defaults to now.",
+            "title": "Occurred At"
           },
           "project_id": {
             "anyOf": [
@@ -1686,6 +1744,11 @@
           "usefulness_score": {
             "title": "Usefulness Score",
             "type": "number"
+          },
+          "valid_from": {
+            "format": "date-time",
+            "title": "Valid From",
+            "type": "string"
           }
         },
         "required": [
@@ -1704,7 +1767,8 @@
           "source_types",
           "selected_for_context",
           "provenance_episode_ids",
-          "explanation"
+          "explanation",
+          "valid_from"
         ],
         "title": "RetrievedMemory",
         "type": "object"
