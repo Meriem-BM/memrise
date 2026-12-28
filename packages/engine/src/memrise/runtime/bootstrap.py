@@ -1,4 +1,5 @@
-from memrise.graph.projection import GraphProjectionService, GraphRebuildService
+from memrise.graph.projection import GraphProjectionService
+from memrise.graph.rebuild import GraphRebuildService
 from memrise.integrations.apache_age.repository import AgeGraphRepository
 from memrise.integrations.postgres import (
     PostgresJobQueue,

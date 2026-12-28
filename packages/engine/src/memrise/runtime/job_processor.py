@@ -4,7 +4,8 @@ from memrise.core.enums import JobType
 from memrise.core.errors import UnimplementedJobError
 from memrise.core.models import BackgroundJob
 from memrise.core.time import utc_now
-from memrise.graph.projection import GraphProjectionService, GraphRebuildService
+from memrise.graph.projection import GraphProjectionService
+from memrise.graph.rebuild import GraphRebuildService
 from memrise.learning.lifecycle import LifecycleService
 from memrise.ports.providers import ExtractedGraphRelation
 from memrise.ports.repositories import JobQueue, MemoryStore

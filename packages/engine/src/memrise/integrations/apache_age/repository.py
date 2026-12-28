@@ -26,6 +26,8 @@ from memrise.integrations.apache_age.row_parser import (
 )
 from memrise.ports.ids import IdGenerator
 
+RETIRE_BATCH_SIZE = 500
+
 
 class AgeGraphRepository:
     def __init__(
@@ -275,6 +277,23 @@ class AgeGraphRepository:
         if not rows:
             return 0
         return int(str(rows[0].get("expired_count", 0) or 0))
+
+    async def retire_edges(self, *, claim_ids: list[str], now: datetime) -> int:
+        if not claim_ids or not await self.is_available():
+            return 0
+        retired = 0
+        for start in range(0, len(claim_ids), RETIRE_BATCH_SIZE):
+            rows = await self._cypher.run(
+                stmt.RETIRE_EDGES_FOR_CLAIMS,
+                {
+                    "claim_ids": claim_ids[start : start + RETIRE_BATCH_SIZE],
+                    "now": now.isoformat(),
+                },
+                columns=("retired_count",),
+            )
+            if rows:
+                retired += int(str(rows[0].get("retired_count", 0) or 0))
+        return retired
 
     async def list_edges_for_memory_version(
         self,

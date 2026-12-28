@@ -1,4 +1,5 @@
-from memrise.graph.projection import GraphProjectionService, GraphRebuildService
+from memrise.graph.projection import GraphProjectionService
+from memrise.graph.rebuild import GraphRebuildService
 from memrise.graph.schema import InMemoryGraphSchemaRegistry
 from tests.mocks.graph_repository import GraphRepositoryStub
 from tests.mocks.graph_store import GraphClaimStoreStub

@@ -20,6 +20,7 @@ class GraphRepositoryStub:
     usefulness_updates: list[tuple[str, float]] = field(default_factory=list)
     claim_id_by_edge: dict[str, str] = field(default_factory=dict)
     expired_edge_count: int = 0
+    retired_claim_ids: list[str] = field(default_factory=list)
     search_requests: list[GraphSearchRequest] = field(default_factory=list)
 
     async def is_available(self) -> bool:
@@ -53,6 +54,11 @@ class GraphRepositoryStub:
     async def expire_due_edges(self, *, now: datetime) -> int:
         del now
         return self.expired_edge_count
+
+    async def retire_edges(self, *, claim_ids: list[str], now: datetime) -> int:
+        del now
+        self.retired_claim_ids.extend(claim_ids)
+        return len(claim_ids)
 
     async def list_edges_for_memory_version(
         self, *, namespace_id: str, memory_version_id: str

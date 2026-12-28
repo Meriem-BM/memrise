@@ -1,5 +1,5 @@
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import datetime, timedelta
 
 from memrise.core.enums import MemoryStatus
 from memrise.ports.graph_repository import GraphRepository
@@ -27,6 +27,9 @@ def decayed_usefulness(
         return current
     factor = 0.5 ** (elapsed_seconds / (half_life_days * 86_400))
     return USEFULNESS_NEUTRAL + (current - USEFULNESS_NEUTRAL) * factor
+
+
+EDGE_REPAIR_WINDOW = timedelta(days=2)
 
 
 @dataclass(frozen=True, slots=True)
@@ -100,6 +103,11 @@ class LifecycleService:
         expired_edges = 0
         if self._graph_repository is not None and await self._graph_repository.is_available():
             expired_edges = await self._graph_repository.expire_due_edges(now=now)
+            if self._claim_store is not None:
+                # Claims are the truth and edges mirror them. Looking back past the last
+                # sweep also repairs edges missed when an earlier run was interrupted.
+                ended = await self._claim_store.list_ended_claim_ids(since=now - EDGE_REPAIR_WINDOW)
+                expired_edges += await self._graph_repository.retire_edges(claim_ids=ended, now=now)
         return LifecycleResult(
             expired_memory_versions=expired,
             decayed_versions=decayed,

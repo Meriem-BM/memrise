@@ -8,9 +8,9 @@ from memrise.ports.providers import (
     Reranker,
     RerankResult,
 )
-from memrise.read.retrieval import (
+from memrise.read.retrieval import RetrievalService
+from memrise.read.scoring import (
     RetrievalCandidate,
-    RetrievalService,
     graph_score,
     lexical_score,
     reciprocal_rank_fusion,

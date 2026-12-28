@@ -7,8 +7,10 @@ from sqlalchemy import text
 
 from memrise.core.enums import FeedbackOutcome, FeedbackSource, MemoryType
 from memrise.core.errors import MemoryRejectedError, RetrievalNotFoundError
+from memrise.integrations.apache_age.repository import AgeGraphRepository
 from memrise.integrations.postgres import make_session_factory
 from memrise.runtime import bootstrap
+from memrise.runtime.ids import UuidGenerator
 from memrise.runtime.memory import Memrise
 from memrise.runtime.settings import MemorySettings
 from tests.integration.db import database_url
@@ -27,6 +29,7 @@ class _Engine:
         self.memory: Memrise = bootstrap.build_postgres_memory(settings)
         self.namespace = f"it-correct-{uuid4().hex}"
         self.sessions = make_session_factory(database_url())
+        self.graph = AgeGraphRepository(self.sessions, id_generator=UuidGenerator())
 
     async def sql(self, statement: str, **params: object):
         async with self.sessions() as session, session.begin():
@@ -165,6 +168,14 @@ async def test_superseded_fact_leaves_the_graph(engine: _Engine) -> None:
         ns=engine.namespace,
     )
     assert active_claims == 0
+    version_id = await engine.sql(
+        "select supporting_memory_version_id from graph_claims where namespace_id = :ns",
+        ns=engine.namespace,
+    )
+    edges = await engine.graph.list_edges_for_memory_version(
+        namespace_id=engine.namespace, memory_version_id=str(version_id)
+    )
+    assert [edge.status for edge in edges] == ["superseded"]
 
 
 async def test_new_episodes_allow_another_consolidation(engine: _Engine) -> None:

@@ -1,14 +1,11 @@
 from __future__ import annotations
 
 import asyncio
-import hashlib
-import json
 from typing import Any
 
-from memrise.consolidation.session_consolidation import episodes_in_request
+from memrise.consolidation.session_consolidation import consolidation_job_key
 from memrise.core.enums import (
     Criticality,
-    EpisodeKind,
     FeedbackOutcome,
     FeedbackSource,
     JobStatus,
@@ -16,33 +13,30 @@ from memrise.core.enums import (
     MemoryStatus,
     MemoryType,
 )
-from memrise.core.errors import MemoryRejectedError, RetrievalNotFoundError
-from memrise.core.graph import GraphSearchRequest, clamp_graph_depth
-from memrise.core.models import BackgroundJob, CanonicalMemory, Episode, Feedback
+from memrise.core.errors import RetrievalNotFoundError
+from memrise.core.models import BackgroundJob, CanonicalMemory, Episode, Feedback, Scope
 from memrise.core.time import utc_now
-from memrise.graph.projection import GraphProjectionService, GraphRebuildService
+from memrise.graph.projection import GraphProjectionService
+from memrise.graph.rebuild import GraphRebuildService
 from memrise.ports.graph_repository import GraphRepository
 from memrise.ports.graph_store import GraphClaimStore
 from memrise.ports.providers import (
     CompletionProvider,
     EmbeddingProvider,
-    ExtractedGraphRelation,
-    ExtractedMemoryCandidate,
     Reranker,
     TokenCounter,
 )
 from memrise.ports.repositories import FeedbackPolicy, JobQueue, MemoryStore
 from memrise.ports.schema_registry import GraphSchemaRegistry
+from memrise.read.graph_neighborhood import GraphNeighborhoodService
 from memrise.read.ranking import RankingConfig
 from memrise.runtime.factory import build_runtime_services
 from memrise.runtime.mappers import (
     build_graph_neighborhood_response,
     retrieval_item_to_summary,
     to_job_summary,
-    to_memory_summary,
     to_retrieved_memory,
 )
-from memrise.runtime.scope import scope_from_namespace_agent
 from memrise.runtime.settings import MemorySettings
 from memrise.schemas.mappers import (
     candidate_stage_to_summary,
@@ -76,13 +70,6 @@ from memrise.schemas.responses import (
     RetrievedMemory,
     RetrieveResponse,
 )
-from memrise.write.extraction_validation import SECRET_REJECTION, embedding_text_for_candidate
-from memrise.write.secret_detection import candidate_contains_secret, contains_secret_like_text
-
-EVIDENCE_LIMIT = 2_000
-# Scan more paths than are returned, because some belong to other agents or users.
-GRAPH_SCAN_LIMIT = 100
-GRAPH_PATH_LIMIT = 20
 
 
 class Memrise:
@@ -110,7 +97,6 @@ class Memrise:
         self._graph_claim_store = graph_claim_store
         self._feedback_policy = feedback_policy
         self._token_counter = token_counter
-        self._embedding_provider = embedding_provider
         self._completion_provider = completion_provider
         services = build_runtime_services(
             store=store,
@@ -134,6 +120,9 @@ class Memrise:
         self._clock = services.clock
         self._ids = services.ids
         self._lifecycle = services.lifecycle
+        self._graph_neighborhood = GraphNeighborhoodService(
+            store=store, graph_repository=graph_repository
+        )
 
     @classmethod
     def from_env(cls) -> Memrise:
@@ -239,70 +228,7 @@ class Memrise:
                 "valid_until": valid_until,
             }
         )
-        scope = scope_from_namespace_agent(
-            namespace_id=request.namespace_id,
-            agent_id=request.agent_id,
-            user_id=request.user_id,
-            project_id=request.project_id,
-        )
-        candidate = ExtractedMemoryCandidate(
-            type=request.type,
-            subject=request.subject,
-            key=request.key,
-            content=request.content,
-            structured_value=request.structured_value,
-            confidence=request.confidence,
-            importance=request.importance,
-            criticality=request.criticality,
-            valid_until=request.valid_until,
-            evidence_quote=(request.source_episode_content or request.content)[:EVIDENCE_LIMIT],
-            applicability=request.applicability,
-            graph_relations=[
-                ExtractedGraphRelation(
-                    source=relation.source,
-                    relation=relation.relation,
-                    target=relation.target,
-                    source_type=relation.source_type,
-                    target_type=relation.target_type,
-                )
-                for relation in request.graph_relations
-            ],
-        )
-        if candidate_contains_secret(candidate) or contains_secret_like_text(
-            request.source_episode_content or ""
-        ):
-            raise MemoryRejectedError(SECRET_REJECTION)
-        embedding = await self._embedding_provider.embed(embedding_text_for_candidate(candidate))
-        source_episode_id: str | None = None
-        if request.source_episode_content:
-            source_episode_id = self._ids.new_id("episode")
-            await self._store.save_episode(
-                Episode(
-                    id=source_episode_id,
-                    namespace_id=request.namespace_id,
-                    agent_id=request.agent_id,
-                    user_id=request.user_id,
-                    session_id=f"structured:{source_episode_id}",
-                    project_id=request.project_id,
-                    kind=EpisodeKind.ENVIRONMENT_OBSERVATION,
-                    content=request.source_episode_content,
-                    metadata=request.source_episode_metadata,
-                    created_at=self._clock.now(),
-                )
-            )
-        outcome = await self._store.apply_candidate(
-            scope=scope,
-            candidate=candidate,
-            source_episode_ids=[source_episode_id] if source_episode_id else [],
-            embedding=embedding,
-            explicit=True,
-        )
-        memory = outcome.memory
-        if memory is None:
-            raise MemoryRejectedError(outcome.skip_reason or "reconcile:noop")
-        await self._store.schedule_graph_projection(
-            memory=memory, relations=candidate.graph_relations
-        )
+        memory, source_episode_id = await self._write.remember(request, self._clock.now())
         return RememberResponse(
             memory=memory_to_summary(memory), source_episode_id=source_episode_id
         )
@@ -333,7 +259,7 @@ class Memrise:
                 "graph_hops": graph_hops,
             }
         )
-        scope = scope_from_namespace_agent(
+        scope = Scope(
             namespace_id=request.namespace_id,
             agent_id=request.agent_id,
             user_id=request.user_id,
@@ -484,26 +410,17 @@ class Memrise:
                 "project_id": project_id,
             }
         )
+        episodes = await self._store.list_session_episodes(
+            namespace_id=request.namespace_id,
+            agent_id=request.agent_id,
+            session_id=request.session_id,
+        )
         job_id = await self._jobs.enqueue(
             job_type=JobType.CONSOLIDATE_SESSION,
             payload=request.model_dump(exclude_none=True),
-            dedupe_key=await self._consolidation_key(request),
+            dedupe_key=consolidation_job_key(request, episodes),
         )
         return ConsolidateResponse(job_id=job_id, accepted=True)
-
-    async def _consolidation_key(self, request: ConsolidateRequest) -> str:
-        """Same scope and same episodes give the same job; new episodes give a new one."""
-        episodes = episodes_in_request(
-            await self._store.list_session_episodes(
-                namespace_id=request.namespace_id,
-                agent_id=request.agent_id,
-                session_id=request.session_id,
-            ),
-            request,
-        )
-        state = [request.model_dump(), len(episodes), episodes[-1].id if episodes else None]
-        digest = hashlib.sha256(json.dumps(state, sort_keys=True).encode()).hexdigest()
-        return f"consolidate:{digest}"
 
     async def list_memories(
         self,
@@ -515,7 +432,7 @@ class Memrise:
         status: MemoryStatus | None = None,
     ) -> list[MemorySummary]:
         memories = await self._store.list_active_memories(
-            scope=scope_from_namespace_agent(
+            scope=Scope(
                 namespace_id=namespace_id,
                 agent_id=agent_id,
                 user_id=user_id,
@@ -611,38 +528,15 @@ class Memrise:
         project_id: str | None = None,
         hops: int = 1,
     ) -> GraphNeighborhoodResponse:
-        depth = clamp_graph_depth(hops)
-        if query and query.startswith("node-"):
-            paths = await self._graph_repository.get_neighborhood(
-                node_uid=query,
-                namespace_id=namespace_id,
-                depth=depth,
-            )
-        else:
-            paths = await self._graph_repository.search(
-                GraphSearchRequest(
-                    namespace_id=namespace_id,
-                    query=query or "",
-                    depth=depth,
-                    max_paths=GRAPH_SCAN_LIMIT,
-                )
-            )
-        # Graph nodes are shared across a namespace, so visibility comes from the live
-        # memories behind each path, not from the graph itself.
-        visible = await self._store.get_memories_by_version_ids(
-            scope=scope_from_namespace_agent(
-                namespace_id=namespace_id,
-                agent_id=agent_id,
-                user_id=user_id,
-                project_id=project_id,
-            ),
-            version_ids=sorted({vid for path in paths for vid in path.source_memory_version_ids}),
-            user_id_is_wildcard=user_id is None,
-            project_id_is_wildcard=project_id is None,
+        paths = await self._graph_neighborhood.find_paths(
+            namespace_id=namespace_id,
+            agent_id=agent_id,
+            user_id=user_id,
+            project_id=project_id,
+            query=query or "",
+            hops=hops,
         )
-        visible_ids = {memory.version.id for memory in visible}
-        paths = [path for path in paths if visible_ids.issuperset(path.source_memory_version_ids)]
-        return build_graph_neighborhood_response(paths[:GRAPH_PATH_LIMIT], project_id=project_id)
+        return build_graph_neighborhood_response(paths, project_id=project_id)
 
     async def wait_for_job(
         self,
@@ -694,4 +588,4 @@ class Memrise:
         )
 
 
-__all__ = ["Memrise", "to_job_summary", "to_memory_summary"]
+__all__ = ["Memrise", "to_job_summary"]

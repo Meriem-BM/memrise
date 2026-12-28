@@ -112,6 +112,10 @@ class GraphClaimStore(Protocol):
 
     async def expire_due_claims(self, *, now: datetime) -> int: ...
 
+    async def list_ended_claim_ids(self, *, since: datetime) -> list[str]:
+        """Superseded or expired claims whose validity ended at or after ``since``."""
+        ...
+
     async def list_active_claims_by_subject_predicate(
         self,
         *,

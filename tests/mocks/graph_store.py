@@ -5,7 +5,7 @@ from memrise.core.enums import GraphClaimStatus
 from memrise.core.graph import GraphClaim, GraphEntity
 from memrise.core.time import utc_now
 from memrise.graph.types import normalize_entity_name
-from memrise.integrations.postgres.store.graph_claims import merge_aliases
+from memrise.integrations.postgres.store.graph_entities import merge_aliases
 
 
 @dataclass
@@ -313,6 +313,15 @@ class GraphClaimStoreStub:
         if claim is None:
             return
         self.claims[claim_id] = replace(claim, usefulness_score=usefulness_score)
+
+    async def list_ended_claim_ids(self, *, since: datetime) -> list[str]:
+        return [
+            claim.id
+            for claim in self.claims.values()
+            if claim.status in (GraphClaimStatus.SUPERSEDED, GraphClaimStatus.EXPIRED)
+            and claim.valid_until is not None
+            and claim.valid_until >= since
+        ]
 
     async def expire_due_claims(self, *, now: datetime) -> int:
         expired = 0

@@ -12,7 +12,6 @@ from openai import (
 from openai.types.chat import ChatCompletionMessageParam
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
-from memrise.graph.schema import GraphSchemaPack
 from memrise.integrations.qwen.errors import QwenProviderError
 from memrise.ports.providers import (
     AnswerResult,
@@ -344,22 +343,6 @@ def _client_from_settings(settings: MemorySettings) -> AsyncOpenAI | None:
         timeout=settings.qwen_timeout_seconds,
         max_retries=settings.qwen_max_retries,
     )
-
-
-def schema_pack_context(packs: list[GraphSchemaPack]) -> list[dict[str, object]]:
-    return [
-        {
-            "domain": pack.domain,
-            "version": pack.version,
-            "node_types": list(pack.node_types),
-            "relationship_patterns": [
-                {"source": pattern.source, "type": pattern.type, "target": pattern.target}
-                for pattern in pack.relationship_patterns
-            ],
-            "type_aliases": pack.type_aliases,
-        }
-        for pack in packs
-    ]
 
 
 def _provider_error(exc: OpenAIError, task: str) -> QwenProviderError:

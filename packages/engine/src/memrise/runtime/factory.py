@@ -2,7 +2,8 @@ from dataclasses import dataclass
 
 from memrise.consolidation.dedupe import MemoryDedupeService
 from memrise.consolidation.session_consolidation import SessionConsolidationService
-from memrise.graph.projection import GraphProjectionService, GraphRebuildService
+from memrise.graph.projection import GraphProjectionService
+from memrise.graph.rebuild import GraphRebuildService
 from memrise.learning.lifecycle import LifecycleService
 from memrise.ports.graph_repository import GraphRepository
 from memrise.ports.graph_store import GraphClaimStore

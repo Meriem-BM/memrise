@@ -1,14 +1,15 @@
+import hashlib
+import json
 from datetime import datetime
 
 from memrise.consolidation.dedupe import merge_scope_duplicates
-from memrise.core.models import Episode, Scope
+from memrise.core.models import CanonicalMemory, Episode, Scope
 from memrise.ports.providers import (
     CompletionProvider,
     EmbeddingProvider,
     ExtractedMemoryCandidate,
 )
 from memrise.ports.repositories import MemoryStore
-from memrise.runtime.scope import scope_from_namespace_agent
 from memrise.schemas.requests import ConsolidateRequest
 from memrise.write.extraction_validation import (
     MIN_EXTRACTED_CONFIDENCE,
@@ -18,6 +19,10 @@ from memrise.write.extraction_validation import (
 )
 from memrise.write.secret_detection import candidate_contains_secret
 from memrise.write.service import WriteService
+
+# Keeps the consolidation prompt bounded however many memories a scope holds.
+EXISTING_MEMORY_LIMIT = 100
+SESSION_QUERY_CHARACTERS = 6_000
 
 
 class SessionConsolidationService:
@@ -53,7 +58,7 @@ class SessionConsolidationService:
         by_scope: dict[Scope, list[Episode]] = {}
         for episode in episodes_in_request(episodes, request):
             await self._write.extract_episode(episode.id, now)
-            scope = scope_from_namespace_agent(
+            scope = Scope(
                 namespace_id=episode.namespace_id,
                 agent_id=episode.agent_id,
                 user_id=episode.user_id,
@@ -74,7 +79,8 @@ class SessionConsolidationService:
         now: datetime,
     ) -> None:
         """Synthesize one user's and project's episodes without exposing any other's."""
-        existing = await self._store.list_active_memories(scope=scope, include_contested=True)
+        session_text = "\n".join(episode.content for episode in episodes)
+        existing = await self._related_memories(scope, session_text)
         result = await self._completion_provider.consolidate_memories(
             episodes=[
                 {"id": episode.id, "kind": episode.kind.value, "content": episode.content}
@@ -98,7 +104,6 @@ class SessionConsolidationService:
             },
         )
 
-        session_text = "\n".join(episode.content for episode in episodes)
         source_episode_ids = [episode.id for episode in episodes]
         accepted = [
             candidate
@@ -123,6 +128,17 @@ class SessionConsolidationService:
 
         await self.merge_duplicates(scope=scope, now=now)
 
+    async def _related_memories(self, scope: Scope, session_text: str) -> list[CanonicalMemory]:
+        """Everything in a small scope; in a large one, what is closest to the session."""
+        memories = await self._store.list_active_memories(scope=scope, include_contested=True)
+        if len(memories) <= EXISTING_MEMORY_LIMIT:
+            return memories
+        embedding = await self._embedding_provider.embed(session_text[:SESSION_QUERY_CHARACTERS])
+        nearest = await self._store.search_semantic(
+            scope=scope, embedding=embedding, limit=EXISTING_MEMORY_LIMIT
+        )
+        return [memory for memory, _ in nearest]
+
     async def merge_duplicates(self, *, scope: Scope, now: datetime) -> int:
         """Collapse near-duplicate active memories into one survivor each.
 
@@ -134,6 +150,14 @@ class SessionConsolidationService:
         were superseded.
         """
         return await merge_scope_duplicates(self._store, scope=scope, now=now)
+
+
+def consolidation_job_key(request: ConsolidateRequest, session_episodes: list[Episode]) -> str:
+    """Same scope and same episodes give the same job; new episodes give a new one."""
+    episodes = episodes_in_request(session_episodes, request)
+    state = [request.model_dump(), len(episodes), episodes[-1].id if episodes else None]
+    digest = hashlib.sha256(json.dumps(state, sort_keys=True).encode()).hexdigest()
+    return f"consolidate:{digest}"
 
 
 def episodes_in_request(episodes: list[Episode], request: ConsolidateRequest) -> list[Episode]:

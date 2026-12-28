@@ -1,15 +1,17 @@
 from dataclasses import dataclass
 from datetime import datetime
 
-from memrise.core.enums import CandidateStageStatus, JobType
+from memrise.core.enums import CandidateStageStatus, EpisodeKind, JobType
+from memrise.core.errors import MemoryRejectedError
 from memrise.core.models import (
     ApplyCandidateOutcome,
     CanonicalMemory,
     Episode,
     MemoryCandidateStage,
+    Scope,
 )
-from memrise.graph.schema import InMemoryGraphSchemaRegistry, route_schema_packs
-from memrise.integrations.qwen.providers import schema_pack_context
+from memrise.graph.relations import route_schema_packs
+from memrise.graph.schema import InMemoryGraphSchemaRegistry, schema_pack_context
 from memrise.ports.ids import IdGenerator
 from memrise.ports.providers import (
     CompletionProvider,
@@ -20,7 +22,7 @@ from memrise.ports.providers import (
 )
 from memrise.ports.repositories import JobQueue, MemoryStore
 from memrise.ports.schema_registry import GraphSchemaRegistry
-from memrise.runtime.scope import scope_from_namespace_agent
+from memrise.schemas.requests import RememberRequest
 from memrise.write.extraction_validation import (
     SECRET_REJECTION,
     CandidatePromotionDecision,
@@ -28,8 +30,10 @@ from memrise.write.extraction_validation import (
     embedding_text_for_candidate,
 )
 from memrise.write.importance import ImportanceGate
-from memrise.write.secret_detection import candidate_contains_secret
+from memrise.write.secret_detection import candidate_contains_secret, contains_secret_like_text
 
+# Matches the longest evidence quote a candidate accepts.
+EVIDENCE_LIMIT = 2_000
 RESUMABLE_STAGES = {CandidateStageStatus.STAGED, CandidateStageStatus.FAILED}
 
 
@@ -59,6 +63,75 @@ class WriteService:
         self._extraction_validation = ExtractionValidationPolicy()
         self._ids = id_generator
         self._schema_registry = schema_registry or InMemoryGraphSchemaRegistry()
+
+    async def remember(
+        self, request: RememberRequest, now: datetime
+    ) -> tuple[CanonicalMemory, str | None]:
+        """Store a fact exactly as told, returning it with its source episode id, if any."""
+        candidate = ExtractedMemoryCandidate(
+            type=request.type,
+            subject=request.subject,
+            key=request.key,
+            content=request.content,
+            structured_value=request.structured_value,
+            confidence=request.confidence,
+            importance=request.importance,
+            criticality=request.criticality,
+            valid_until=request.valid_until,
+            evidence_quote=(request.source_episode_content or request.content)[:EVIDENCE_LIMIT],
+            applicability=request.applicability,
+            graph_relations=[
+                ExtractedGraphRelation(
+                    source=relation.source,
+                    relation=relation.relation,
+                    target=relation.target,
+                    source_type=relation.source_type,
+                    target_type=relation.target_type,
+                )
+                for relation in request.graph_relations
+            ],
+        )
+        if candidate_contains_secret(candidate) or contains_secret_like_text(
+            request.source_episode_content or ""
+        ):
+            raise MemoryRejectedError(SECRET_REJECTION)
+        embedding = await self._embedding_provider.embed(embedding_text_for_candidate(candidate))
+        source_episode_id: str | None = None
+        if request.source_episode_content:
+            source_episode_id = self._ids.new_id("episode")
+            await self._store.save_episode(
+                Episode(
+                    id=source_episode_id,
+                    namespace_id=request.namespace_id,
+                    agent_id=request.agent_id,
+                    user_id=request.user_id,
+                    session_id=f"structured:{source_episode_id}",
+                    project_id=request.project_id,
+                    kind=EpisodeKind.ENVIRONMENT_OBSERVATION,
+                    content=request.source_episode_content,
+                    metadata=request.source_episode_metadata,
+                    created_at=now,
+                )
+            )
+        outcome = await self._store.apply_candidate(
+            scope=Scope(
+                namespace_id=request.namespace_id,
+                agent_id=request.agent_id,
+                user_id=request.user_id,
+                project_id=request.project_id,
+            ),
+            candidate=candidate,
+            source_episode_ids=[source_episode_id] if source_episode_id else [],
+            embedding=embedding,
+            explicit=True,
+        )
+        memory = outcome.memory
+        if memory is None:
+            raise MemoryRejectedError(outcome.skip_reason or "reconcile:noop")
+        await self._store.schedule_graph_projection(
+            memory=memory, relations=candidate.graph_relations
+        )
+        return memory, source_episode_id
 
     async def capture_episode(self, episode: Episode) -> tuple[Episode, str | None]:
         outcome = await self._store.save_episode(episode)
@@ -182,7 +255,7 @@ class WriteService:
 
         A failed stage stays resumable, so the job retry picks up exactly what is missing.
         """
-        scope = scope_from_namespace_agent(
+        scope = Scope(
             namespace_id=episode.namespace_id,
             agent_id=episode.agent_id,
             user_id=episode.user_id,

@@ -1,7 +1,10 @@
 from dataclasses import replace
 from datetime import UTC, datetime
 
-from memrise.consolidation.session_consolidation import SessionConsolidationService
+from memrise.consolidation.session_consolidation import (
+    EXISTING_MEMORY_LIMIT,
+    SessionConsolidationService,
+)
 from memrise.core.enums import Criticality, EpisodeKind, MemoryType
 from memrise.core.models import Episode
 from memrise.ports.providers import ConsolidationResult, ExtractedMemoryCandidate
@@ -201,3 +204,26 @@ async def test_consolidated_memory_belongs_to_the_episode_user() -> None:
     await _service(store, provider).consolidate_session(request, NOW)
 
     assert [memory.identity.user_id for memory in store.memories] == ["user"]
+
+
+async def test_large_scope_sends_only_related_memories() -> None:
+    memories = [
+        make_memory(
+            memory_id=f"mem_{index}",
+            version_id=f"v{index}",
+            key=f"k{index}",
+            embedding=[0.1, 0.2, 0.3 + index / 1000],
+            embedding_model="mock-embedding",
+        )
+        for index in range(EXISTING_MEMORY_LIMIT + 20)
+    ]
+    store = MemoryStoreStub(memories=memories)
+    store.episodes = {"ep_1": _episode("ep_1", "Clearing the cache fixed it.")}
+    provider = MockCompletionProvider(result=no_memory_result())
+
+    await _service(store, provider).consolidate_session(_request(), NOW)
+
+    (call,) = provider.consolidation_calls
+    sent = call["existing_memories"]
+    assert isinstance(sent, list)
+    assert 0 < len(sent) <= EXISTING_MEMORY_LIMIT
