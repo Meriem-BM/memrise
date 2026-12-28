@@ -20,7 +20,7 @@ async def api_key_middleware(
     if not expected:  # fail closed: no key configured
         return _unauthorized(request, "server authentication is not configured")
     provided = _api_key_from_request(request)
-    if provided is not None and compare_digest(provided, expected):
+    if provided is not None and compare_digest(provided.encode(), expected.encode()):
         return await call_next(request)
     return _unauthorized(request, "invalid API key")
 
