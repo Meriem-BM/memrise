@@ -1162,7 +1162,7 @@
             "type": "number"
           },
           "content": {
-            "maxLength": 50000,
+            "maxLength": 10000,
             "minLength": 1,
             "title": "Content",
             "type": "string"

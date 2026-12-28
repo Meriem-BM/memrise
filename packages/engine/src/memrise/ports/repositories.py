@@ -68,6 +68,8 @@ class MemoryStore(Protocol):
         *,
         scope: Scope,
         version_ids: list[str],
+        user_id_is_wildcard: bool = False,
+        project_id_is_wildcard: bool = False,
     ) -> list[CanonicalMemory]: ...
 
     async def search_lexical(
@@ -109,7 +111,10 @@ class MemoryStore(Protocol):
         candidate: ExtractedMemoryCandidate,
         source_episode_ids: list[str],
         embedding: EmbeddingVector,
-    ) -> ApplyCandidateOutcome: ...
+        explicit: bool = False,
+    ) -> ApplyCandidateOutcome:
+        """Reconcile a candidate; ``explicit`` writes replace the current value."""
+        ...
 
     async def list_candidate_stages_for_episode(
         self, episode_id: str
@@ -117,7 +122,9 @@ class MemoryStore(Protocol):
 
     async def get_candidate_stage(self, candidate_stage_id: str) -> MemoryCandidateStage | None: ...
 
-    async def save_candidate_stage(self, stage: MemoryCandidateStage) -> str: ...
+    async def save_candidate_stages(self, stages: list[MemoryCandidateStage]) -> list[str]:
+        """Save every stage of an episode or none, returning ids in input order."""
+        ...
 
     async def update_candidate_stage(
         self,
@@ -144,6 +151,8 @@ class MemoryStore(Protocol):
     ) -> None: ...
 
     async def save_feedback(self, feedback: Feedback) -> float | None: ...
+
+    async def retrieval_exists(self, retrieval_id: str) -> bool: ...
 
     async def get_retrieval_items(self, retrieval_id: str) -> list[RetrievalItem]: ...
 
@@ -175,15 +184,17 @@ class JobQueue(Protocol):
         dedupe_key: str | None = None,
     ) -> str: ...
 
-    async def find_job_id_by_dedupe_key(self, dedupe_key: str) -> str | None: ...
-
     async def claim_next(self, *, worker_id: str) -> BackgroundJob | None: ...
 
     async def get_job(self, job_id: str) -> BackgroundJob | None: ...
 
-    async def complete(self, job_id: str) -> None: ...
+    async def complete(self, job_id: str, *, attempt: int | None = None) -> None:
+        """Finish a job; ignored when ``attempt`` is no longer the running one."""
+        ...
 
-    async def fail(self, job_id: str, error: str) -> None: ...
+    async def fail(self, job_id: str, error: str, *, attempt: int | None = None) -> None:
+        """Record a failure; ignored when ``attempt`` is no longer the running one."""
+        ...
 
 
 class FeedbackPolicy(Protocol):

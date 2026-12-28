@@ -40,7 +40,7 @@ async def test_plain_near_duplicate_reinforces_existing_cross_subject() -> None:
     store = MemoryStoreStub(memories=[_existing()])
     outcome = await store.apply_candidate(
         scope=SCOPE,
-        candidate=_candidate("Never manually edit the pnpm lockfile."),
+        candidate=_candidate("Never edit the generated lockfile manually."),
         source_episode_ids=[],
         embedding=EmbeddingVector(values=[1.0, 0.0], model=MODEL, dimensions=2),
     )

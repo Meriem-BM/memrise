@@ -1,7 +1,7 @@
 from datetime import datetime
 
 from memrise.consolidation.dedupe import merge_scope_duplicates
-from memrise.core.models import Scope
+from memrise.core.models import Episode, Scope
 from memrise.ports.providers import (
     CompletionProvider,
     EmbeddingProvider,
@@ -13,10 +13,10 @@ from memrise.schemas.requests import ConsolidateRequest
 from memrise.write.extraction_validation import (
     MIN_EXTRACTED_CONFIDENCE,
     MIN_EXTRACTED_IMPORTANCE,
-    contains_secret_like_text,
     embedding_text_for_candidate,
     evidence_quote_matches,
 )
+from memrise.write.secret_detection import candidate_contains_secret
 from memrise.write.service import WriteService
 
 
@@ -50,17 +50,30 @@ class SessionConsolidationService:
             agent_id=request.agent_id,
             session_id=request.session_id,
         )
-        if not episodes:
-            return
-        for episode in episodes:
+        by_scope: dict[Scope, list[Episode]] = {}
+        for episode in episodes_in_request(episodes, request):
             await self._write.extract_episode(episode.id, now)
+            scope = scope_from_namespace_agent(
+                namespace_id=episode.namespace_id,
+                agent_id=episode.agent_id,
+                user_id=episode.user_id,
+                project_id=episode.project_id,
+            )
+            by_scope.setdefault(scope, []).append(episode)
+        for scope, scope_episodes in by_scope.items():
+            await self._consolidate_scope(
+                scope, scope_episodes, session_id=request.session_id, now=now
+            )
 
-        scope = scope_from_namespace_agent(
-            namespace_id=request.namespace_id,
-            agent_id=request.agent_id,
-            user_id=request.user_id,
-            project_id=request.project_id,
-        )
+    async def _consolidate_scope(
+        self,
+        scope: Scope,
+        episodes: list[Episode],
+        *,
+        session_id: str,
+        now: datetime,
+    ) -> None:
+        """Synthesize one user's and project's episodes without exposing any other's."""
         existing = await self._store.list_active_memories(scope=scope, include_contested=True)
         result = await self._completion_provider.consolidate_memories(
             episodes=[
@@ -78,10 +91,10 @@ class SessionConsolidationService:
                 for memory in existing
             ],
             context={
-                "namespace_id": request.namespace_id,
-                "agent_id": request.agent_id,
-                "session_id": request.session_id,
-                "project_id": request.project_id,
+                "namespace_id": scope.namespace_id,
+                "agent_id": scope.agent_id,
+                "session_id": session_id,
+                "project_id": scope.project_id,
             },
         )
 
@@ -123,6 +136,16 @@ class SessionConsolidationService:
         return await merge_scope_duplicates(self._store, scope=scope, now=now)
 
 
+def episodes_in_request(episodes: list[Episode], request: ConsolidateRequest) -> list[Episode]:
+    """Episodes matching the user and project the request names; an omitted one matches any."""
+    return [
+        episode
+        for episode in episodes
+        if request.user_id in (None, episode.user_id)
+        and request.project_id in (None, episode.project_id)
+    ]
+
+
 def _reject_candidate(candidate: ExtractedMemoryCandidate, *, session_text: str) -> bool:
     """Deterministic guardrails: consolidation output gets no more trust than extraction."""
     if candidate.confidence < MIN_EXTRACTED_CONFIDENCE:
@@ -131,6 +154,4 @@ def _reject_candidate(candidate: ExtractedMemoryCandidate, *, session_text: str)
         return True
     if not evidence_quote_matches(session_text, candidate.evidence_quote):
         return True
-    if contains_secret_like_text(f"{candidate.content}\n{candidate.evidence_quote}"):
-        return True
-    return False
+    return candidate_contains_secret(candidate)

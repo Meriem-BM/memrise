@@ -1,6 +1,9 @@
 from datetime import UTC, datetime
 
-from memrise.consolidation.duplicates import find_duplicate_clusters
+from memrise.consolidation.duplicates import (
+    find_duplicate_candidate_pairs,
+    find_duplicate_clusters,
+)
 from memrise.consolidation.session_consolidation import SessionConsolidationService
 from memrise.core.enums import MemoryStatus
 from memrise.core.models import Scope
@@ -126,3 +129,16 @@ async def test_merge_duplicates_preserves_distinct_facts() -> None:
     # Contradictory / distinct facts are never merged; they stay for the contest path.
     assert superseded == 0
     assert all(memory.version.status == MemoryStatus.ACTIVE for memory in store.memories)
+
+
+def test_merge_never_crosses_differing_values() -> None:
+    thirty = _mem("v30", subject="Atlas", key="a", vector=[1.0, 0.0], content="Timeout is 30s")
+    sixty = _mem("v60", subject="Atlas", key="b", vector=[1.0, 0.0], content="Timeout is 60s")
+    npm = _mem("vnpm", subject="Atlas", key="c", vector=[0.0, 1.0], content="Atlas uses npm")
+    pnpm = _mem("vpnpm", subject="Atlas", key="d", vector=[0.0, 1.0], content="Atlas uses pnpm")
+
+    assert find_duplicate_clusters([thirty, sixty, npm, pnpm]) == []
+
+    # A changed word may still be a synonym, so the judge sees it. A changed number never is.
+    pairs = find_duplicate_candidate_pairs([thirty, sixty, npm, pnpm])
+    assert [{pair.left.version.id, pair.right.version.id} for pair in pairs] == [{"vnpm", "vpnpm"}]

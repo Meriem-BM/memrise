@@ -22,11 +22,15 @@ from memrise.ports.repositories import JobQueue, MemoryStore
 from memrise.ports.schema_registry import GraphSchemaRegistry
 from memrise.runtime.scope import scope_from_namespace_agent
 from memrise.write.extraction_validation import (
+    SECRET_REJECTION,
     CandidatePromotionDecision,
     ExtractionValidationPolicy,
     embedding_text_for_candidate,
 )
 from memrise.write.importance import ImportanceGate
+from memrise.write.secret_detection import candidate_contains_secret
+
+RESUMABLE_STAGES = {CandidateStageStatus.STAGED, CandidateStageStatus.FAILED}
 
 
 @dataclass(frozen=True, slots=True)
@@ -61,9 +65,8 @@ class WriteService:
         episode = outcome.episode
         if not self._importance_gate.should_extract(episode.content):
             return episode, None
-        if not outcome.created:
-            job_id = await self._jobs.find_job_id_by_dedupe_key(f"extract:{episode.id}")
-            return episode, job_id
+        # Also on replay: the first attempt may have crashed before queueing the job, and
+        # the dedupe key returns the existing job when it did not.
         job_id = await self._jobs.enqueue(
             job_type=JobType.EXTRACT_EPISODE,
             payload={"episode_id": episode.id},
@@ -101,61 +104,20 @@ class WriteService:
         episode: Episode,
         stages: list[MemoryCandidateStage],
     ) -> ExtractionOutcome:
-        scope = scope_from_namespace_agent(
-            namespace_id=episode.namespace_id,
-            agent_id=episode.agent_id,
-            user_id=episode.user_id,
-            project_id=episode.project_id,
-        )
         created: list[str] = []
-        graph_jobs: list[str] = []
-        pending: list[tuple[MemoryCandidateStage, ExtractedMemoryCandidate]] = []
+        pending: list[tuple[str, ExtractedMemoryCandidate]] = []
         for stage in stages:
             if stage.status == CandidateStageStatus.PROMOTED and stage.memory_version_id:
                 created.append(stage.memory_version_id)
-                continue
-            if stage.status in {
-                CandidateStageStatus.REJECTED,
-                CandidateStageStatus.FAILED,
-            }:
-                continue
-            if stage.status != CandidateStageStatus.STAGED or not stage.candidate:
-                continue
-            pending.append((stage, ExtractedMemoryCandidate.model_validate(stage.candidate)))
-
-        # Batch all staged embeddings into one provider round trip; a failure here
-        # raises before any apply, leaving stages STAGED for a later resume.
-        embeddings = await self._embedding_provider.embed_many(
-            [embedding_text_for_candidate(candidate) for _, candidate in pending]
-        )
-        for (stage, candidate), embedding in zip(pending, embeddings, strict=True):
-            try:
-                apply_outcome = await self._store.apply_candidate(
-                    scope=scope,
-                    candidate=candidate,
-                    source_episode_ids=[episode.id],
-                    embedding=embedding,
-                )
-                version_id, job_id = await self._finalize_candidate_stage(
-                    stage_id=stage.id,
-                    apply_outcome=apply_outcome,
-                    memory=apply_outcome.memory,
-                    relations=candidate.graph_relations,
-                )
-                if version_id is not None:
-                    created.append(version_id)
-                if job_id is not None:
-                    graph_jobs.append(job_id)
-            except Exception as exc:
-                await self._store.update_candidate_stage(
-                    stage.id,
-                    status=CandidateStageStatus.FAILED,
-                    rejection_reason=f"extraction:{type(exc).__name__}",
-                )
-                raise
+            elif stage.status in RESUMABLE_STAGES and stage.candidate:
+                candidate = ExtractedMemoryCandidate.model_validate(stage.candidate)
+                # Stages written before secrets were always checked may still hold one.
+                if not candidate_contains_secret(candidate):
+                    pending.append((stage.id, candidate))
+        outcome = await self._apply_candidates(episode, pending)
         return ExtractionOutcome(
-            created_memory_version_ids=created,
-            graph_projection_job_ids=graph_jobs,
+            created_memory_version_ids=[*created, *outcome.created_memory_version_ids],
+            graph_projection_job_ids=outcome.graph_projection_job_ids,
         )
 
     async def _process_decisions(
@@ -166,52 +128,74 @@ class WriteService:
         decisions: list[CandidatePromotionDecision],
         now: datetime,
     ) -> ExtractionOutcome:
+        stage_ids = await self._store.save_candidate_stages(
+            [self._stage(episode, extraction_metadata, decision, now=now) for decision in decisions]
+        )
+        promotable = [
+            (stage_id, decision.candidate)
+            for stage_id, decision in zip(stage_ids, decisions, strict=True)
+            if decision.should_promote and decision.candidate is not None
+        ]
+        return await self._apply_candidates(episode, promotable)
+
+    def _stage(
+        self,
+        episode: Episode,
+        extraction: ExtractionResult,
+        decision: CandidatePromotionDecision,
+        *,
+        now: datetime,
+    ) -> MemoryCandidateStage:
+        # Keep the audit record of a rejected secret, but never its text.
+        redacted = decision.rejection_reason == SECRET_REJECTION
+        candidate = None if redacted else decision.candidate
+        return MemoryCandidateStage(
+            id=self._ids.new_id("cand"),
+            episode_id=episode.id,
+            namespace_id=episode.namespace_id,
+            agent_id=episode.agent_id,
+            user_id=episode.user_id,
+            project_id=episode.project_id,
+            candidate_index=decision.candidate_index,
+            schema_version=extraction.schema_version,
+            model_name=extraction.model_name,
+            prompt_version=extraction.prompt_version,
+            classification=extraction.classification.model_dump(mode="json"),
+            candidate=candidate.model_dump(mode="json") if candidate is not None else {},
+            memory_type=candidate.type.value if candidate is not None else None,
+            subject=candidate.subject if candidate is not None else None,
+            key=candidate.key if candidate is not None else None,
+            evidence_quote=candidate.evidence_quote if candidate is not None else None,
+            status=decision.status,
+            promotion_score=decision.promotion_score,
+            rejection_reason=decision.rejection_reason,
+            created_at=now,
+            updated_at=now,
+        )
+
+    async def _apply_candidates(
+        self,
+        episode: Episode,
+        pending: list[tuple[str, ExtractedMemoryCandidate]],
+    ) -> ExtractionOutcome:
+        """Apply staged candidates independently, then raise the first failure.
+
+        A failed stage stays resumable, so the job retry picks up exactly what is missing.
+        """
         scope = scope_from_namespace_agent(
             namespace_id=episode.namespace_id,
             agent_id=episode.agent_id,
             user_id=episode.user_id,
             project_id=episode.project_id,
         )
+        # One provider round trip. A failure here raises before any candidate is applied.
+        embeddings = await self._embedding_provider.embed_many(
+            [embedding_text_for_candidate(candidate) for _, candidate in pending]
+        )
         created: list[str] = []
         graph_jobs: list[str] = []
-        # Pass 1: persist every candidate stage and collect the promotable ones.
-        promotable: list[tuple[str, ExtractedMemoryCandidate]] = []
-        for decision in decisions:
-            candidate = decision.candidate
-            stage_id = await self._store.save_candidate_stage(
-                MemoryCandidateStage(
-                    id=self._ids.new_id("cand"),
-                    episode_id=episode.id,
-                    namespace_id=episode.namespace_id,
-                    agent_id=episode.agent_id,
-                    user_id=episode.user_id,
-                    project_id=episode.project_id,
-                    candidate_index=decision.candidate_index,
-                    schema_version=extraction_metadata.schema_version,
-                    model_name=extraction_metadata.model_name,
-                    prompt_version=extraction_metadata.prompt_version,
-                    classification=extraction_metadata.classification.model_dump(mode="json"),
-                    candidate=candidate.model_dump(mode="json") if candidate is not None else {},
-                    memory_type=candidate.type.value if candidate is not None else None,
-                    subject=candidate.subject if candidate is not None else None,
-                    key=candidate.key if candidate is not None else None,
-                    evidence_quote=candidate.evidence_quote if candidate is not None else None,
-                    status=decision.status,
-                    promotion_score=decision.promotion_score,
-                    rejection_reason=decision.rejection_reason,
-                    created_at=now,
-                    updated_at=now,
-                )
-            )
-            if decision.should_promote and candidate is not None:
-                promotable.append((stage_id, candidate))
-
-        # Pass 2: one batched embedding round trip for all promotable candidates.
-        embeddings = await self._embedding_provider.embed_many(
-            [embedding_text_for_candidate(candidate) for _, candidate in promotable]
-        )
-        # Pass 3: apply each with its embedding, failing its own stage on error.
-        for (stage_id, candidate), embedding in zip(promotable, embeddings, strict=True):
+        first_error: Exception | None = None
+        for (stage_id, candidate), embedding in zip(pending, embeddings, strict=True):
             try:
                 apply_outcome = await self._store.apply_candidate(
                     scope=scope,
@@ -225,17 +209,20 @@ class WriteService:
                     memory=apply_outcome.memory,
                     relations=candidate.graph_relations,
                 )
-                if version_id is not None:
-                    created.append(version_id)
-                if job_id is not None:
-                    graph_jobs.append(job_id)
             except Exception as exc:
+                first_error = first_error or exc
                 await self._store.update_candidate_stage(
                     stage_id,
                     status=CandidateStageStatus.FAILED,
                     rejection_reason=f"extraction:{type(exc).__name__}",
                 )
-                raise
+                continue
+            if version_id is not None:
+                created.append(version_id)
+            if job_id is not None:
+                graph_jobs.append(job_id)
+        if first_error is not None:
+            raise first_error
         return ExtractionOutcome(
             created_memory_version_ids=created,
             graph_projection_job_ids=graph_jobs,

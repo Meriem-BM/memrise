@@ -65,7 +65,7 @@ async def test_supersede_merges_duplicates_and_preserves_history() -> None:
     )
     duplicate = await store.apply_candidate(
         scope=scope,
-        candidate=_candidate("pnpm_lockfile", "edit", "Never manually edit the pnpm lockfile."),
+        candidate=_candidate("pnpm_lockfile", "edit", "Never edit generated lockfile manually."),
         source_episode_ids=[],
         embedding=vector_b,
     )
@@ -141,7 +141,7 @@ async def test_write_time_prevention_reinforces_instead_of_duplicating() -> None
     # Same meaning, different subject/key: reconciliation alone would add a 2nd memory.
     second = await store.apply_candidate(
         scope=scope,
-        candidate=_candidate("pnpm_lockfile", "edit", "Never manually edit the pnpm lockfile."),
+        candidate=_candidate("pnpm_lockfile", "edit", "Never edit generated lockfile manually."),
         source_episode_ids=[],
         embedding=vector,
     )

@@ -4,7 +4,7 @@ from sqlalchemy import extract, func, or_, select, update
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from memrise.consolidation.duplicates import MERGE_SIMILARITY_THRESHOLD
-from memrise.core.enums import MemoryOperation, MemoryStatus
+from memrise.core.enums import MemoryStatus
 from memrise.core.models import (
     ApplyCandidateOutcome,
     CanonicalMemory,
@@ -21,11 +21,10 @@ from memrise.integrations.postgres.schema.models import (
 )
 from memrise.integrations.postgres.session import session_scope
 from memrise.integrations.postgres.store.queries import (
-    find_cross_subject_duplicate_in_session,
     find_current_memory_in_session,
     find_latest_memory_in_session,
     find_matching_historical_memory_in_session,
-    find_semantic_duplicate_in_session,
+    find_similar_neighbours_in_session,
     get_memories_by_version_ids_in_session,
     list_active_scopes_in_session,
     list_critical_memories_in_session,
@@ -35,9 +34,16 @@ from memrise.integrations.postgres.store.queries import (
     search_structured_in_session,
 )
 from memrise.learning.apply import MemoryApplyService
-from memrise.learning.reconciliation import candidate_has_explicit_change, same_memory_value
+from memrise.learning.lifecycle import LiveVersion, contest_winner
+from memrise.learning.reconciliation import (
+    candidate_has_explicit_change,
+    restates_neighbour,
+    same_memory_value,
+)
 from memrise.ports.providers import EmbeddingVector, ExtractedMemoryCandidate
 from memrise.write.extraction_validation import embedding_text_for_candidate
+
+LIVE_STATUSES = (MemoryStatus.ACTIVE.value, MemoryStatus.CONTESTED.value)
 
 
 class PostgresMemoryRepository:
@@ -133,34 +139,48 @@ class PostgresMemoryRepository:
 
     async def resolve_contested(self, *, now: datetime, margin: float) -> int:
         async with session_scope(self._session_factory) as session:
+            contested = select(MemoryVersionRow.memory_id).where(
+                MemoryVersionRow.status == MemoryStatus.CONTESTED.value
+            )
             rows = (
-                await session.scalars(
-                    select(MemoryVersionRow)
-                    .where(MemoryVersionRow.status == MemoryStatus.CONTESTED.value)
-                    .order_by(MemoryVersionRow.memory_id, MemoryVersionRow.version_number)
+                await session.execute(
+                    select(
+                        MemoryVersionRow.memory_id,
+                        MemoryVersionRow.id,
+                        MemoryVersionRow.version_number,
+                        MemoryVersionRow.status,
+                        MemoryVersionRow.usefulness_score + MemoryVersionRow.confidence,
+                    )
+                    .where(
+                        MemoryVersionRow.memory_id.in_(contested),
+                        MemoryVersionRow.status.in_(LIVE_STATUSES),
+                    )
+                    .with_for_update()
                 )
             ).all()
-            by_memory: dict[str, list[MemoryVersionRow]] = {}
-            for row in rows:
-                by_memory.setdefault(row.memory_id, []).append(row)
+            by_memory: dict[str, list[LiveVersion]] = {}
+            for memory_id, version_id, number, status, strength in rows:
+                by_memory.setdefault(memory_id, []).append(
+                    LiveVersion(version_id, number, MemoryStatus(status), strength)
+                )
             resolved = 0
-            for versions in by_memory.values():
-                if len(versions) < 2:
+            for memory_id, versions in by_memory.items():
+                winner_id = contest_winner(versions, margin=margin)
+                if winner_id is None:
                     continue
-                loser, winner = sorted(
-                    versions[-2:], key=lambda row: row.usefulness_score + row.confidence
+                retired_ids = await _retire_live_versions(
+                    session, memory_id=memory_id, keep_id=winner_id, now=now
                 )
-                gap = (winner.usefulness_score + winner.confidence) - (
-                    loser.usefulness_score + loser.confidence
+                await _link_replacement(session, retired_ids, replacement_id=winner_id)
+                await session.execute(
+                    update(MemoryVersionRow)
+                    .where(MemoryVersionRow.id == winner_id)
+                    .values(
+                        status=MemoryStatus.ACTIVE.value,
+                        superseded_by_version_id=None,
+                        updated_at=now,
+                    )
                 )
-                if gap < margin:
-                    continue
-                winner.status = MemoryStatus.ACTIVE.value
-                winner.updated_at = now
-                loser.status = MemoryStatus.SUPERSEDED.value
-                loser.valid_until = now
-                loser.superseded_by_version_id = winner.id
-                loser.updated_at = now
                 resolved += 1
             return resolved
 
@@ -194,10 +214,16 @@ class PostgresMemoryRepository:
         *,
         scope: Scope,
         version_ids: list[str],
+        user_id_is_wildcard: bool = False,
+        project_id_is_wildcard: bool = False,
     ) -> list[CanonicalMemory]:
         async with self._session_factory() as session:
             return await get_memories_by_version_ids_in_session(
-                session, scope=scope, version_ids=version_ids
+                session,
+                scope=scope,
+                version_ids=version_ids,
+                any_user=user_id_is_wildcard,
+                any_project=project_id_is_wildcard,
             )
 
     async def supersede_memories_as_duplicates(
@@ -324,6 +350,7 @@ class PostgresMemoryRepository:
         candidate: ExtractedMemoryCandidate,
         source_episode_ids: list[str],
         embedding: EmbeddingVector,
+        explicit: bool = False,
     ) -> ApplyCandidateOutcome:
         now = utc_now()
         async with session_scope(self._session_factory) as session:
@@ -341,7 +368,8 @@ class PostgresMemoryRepository:
                 include_contested=True,
             )
             if (
-                existing is not None
+                not explicit
+                and existing is not None
                 and not same_memory_value(existing, candidate)
                 and not candidate_has_explicit_change(candidate)
             ):
@@ -354,16 +382,9 @@ class PostgresMemoryRepository:
                     return ApplyCandidateOutcome(
                         skip_reason="reconcile:historical_duplicate",
                     )
-            if existing is None:
-                existing = await find_semantic_duplicate_in_session(
-                    session,
-                    scope=scope,
-                    subject=candidate.subject,
-                    exclude_key=candidate.key,
-                    embedding=embedding,
-                )
-            if existing is None and _eligible_for_cross_subject_dedup(candidate):
-                existing = await find_cross_subject_duplicate_in_session(
+            restates_existing = False
+            if existing is None and not explicit:
+                neighbours = await find_similar_neighbours_in_session(
                     session,
                     scope=scope,
                     subject=candidate.subject,
@@ -371,12 +392,23 @@ class PostgresMemoryRepository:
                     embedding=embedding,
                     threshold=MERGE_SIMILARITY_THRESHOLD,
                 )
+                existing = next(
+                    (item for item in neighbours if restates_neighbour(item, candidate)), None
+                )
+                restates_existing = existing is not None
             if existing is None:
                 existing = await find_latest_memory_in_session(
                     session,
                     scope=scope,
                     subject=candidate.subject,
                     key=candidate.key,
+                )
+            latest_version_number = 0
+            if existing is not None:
+                latest_version_number = await session.scalar(
+                    select(func.max(MemoryVersionRow.version_number)).where(
+                        MemoryVersionRow.memory_id == existing.identity.id
+                    )
                 )
             plan = self._apply_service.plan_candidate(
                 scope=scope,
@@ -385,6 +417,9 @@ class PostgresMemoryRepository:
                 source_episode_ids=source_episode_ids,
                 embedding=embedding,
                 now=now,
+                latest_version_number=latest_version_number or 0,
+                restates_existing=restates_existing,
+                explicit=explicit,
             )
             if plan is None:
                 return ApplyCandidateOutcome(
@@ -416,7 +451,7 @@ class PostgresMemoryRepository:
                 # Reload by the reinforced memory's own identity, which may differ
                 # from the candidate's subject/key when a cross-subject duplicate was
                 # matched.
-                reinforced = existing if existing is not None else None
+                reinforced = existing
                 memory = (
                     await find_current_memory_in_session(
                         session,
@@ -453,21 +488,18 @@ class PostgresMemoryRepository:
                 memory_row = await session.get(MemoryRow, existing.identity.id)
                 if memory_row is None:
                     return ApplyCandidateOutcome(skip_reason="reconcile:deleted")
-                if (
-                    new_version.supersede_existing_version_id is not None
-                    and new_version.supersede_existing_status is not None
-                ):
-                    lifecycle_values: dict[str, object] = {
-                        "status": new_version.supersede_existing_status.value,
-                        "updated_at": now,
-                    }
-                    if new_version.supersede_existing_status == MemoryStatus.SUPERSEDED:
-                        lifecycle_values["valid_until"] = now
+                if new_version.supersede_existing_status == MemoryStatus.CONTESTED:
                     await session.execute(
                         update(MemoryVersionRow)
                         .where(MemoryVersionRow.id == new_version.supersede_existing_version_id)
-                        .values(**lifecycle_values)
+                        .values(status=MemoryStatus.CONTESTED.value, updated_at=now)
                     )
+            retired_ids: list[str] = []
+            if new_version.supersede_existing_status == MemoryStatus.SUPERSEDED:
+                # Before the insert: only one version of a memory may be active.
+                retired_ids = await _retire_live_versions(
+                    session, memory_id=memory_row.id, keep_id=None, now=now
+                )
             version_row = MemoryVersionRow(
                 id=self._apply_service.new_version_id(),
                 memory_id=memory_row.id,
@@ -493,12 +525,7 @@ class PostgresMemoryRepository:
             )
             session.add(version_row)
             await session.flush()
-            if new_version.supersedes_version_id:
-                await session.execute(
-                    update(MemoryVersionRow)
-                    .where(MemoryVersionRow.id == new_version.supersedes_version_id)
-                    .values(superseded_by_version_id=version_row.id, updated_at=now)
-                )
+            await _link_replacement(session, retired_ids, replacement_id=version_row.id)
             for episode_id in new_version.source_episode_ids:
                 session.add(
                     MemorySourceRow(
@@ -511,13 +538,34 @@ class PostgresMemoryRepository:
             return ApplyCandidateOutcome(memory=canonical_from_rows(memory_row, version_row))
 
 
-def _eligible_for_cross_subject_dedup(candidate: ExtractedMemoryCandidate) -> bool:
-    """Only plain restatements dedupe across subjects.
+async def _retire_live_versions(
+    session: AsyncSession,
+    *,
+    memory_id: str,
+    keep_id: str | None,
+    now: datetime,
+) -> list[str]:
+    """Supersede every live version of a memory except ``keep_id``; return their ids."""
+    retired = await session.scalars(
+        update(MemoryVersionRow)
+        .where(
+            MemoryVersionRow.memory_id == memory_id,
+            MemoryVersionRow.id.is_distinct_from(keep_id),
+            MemoryVersionRow.status.in_(LIVE_STATUSES),
+            or_(MemoryVersionRow.valid_until.is_(None), MemoryVersionRow.valid_until > now),
+        )
+        .values(status=MemoryStatus.SUPERSEDED.value, valid_until=now, updated_at=now)
+        .returning(MemoryVersionRow.id)
+    )
+    return list(retired.all())
 
-    Corrections and provider-flagged conflicts carry real intent to change or
-    contest a fact, so they must land on their own subject/key and follow normal
-    reconciliation rather than being merged into a similar-looking neighbour.
-    """
-    if candidate.operation_hint in (MemoryOperation.SUPERSEDE, MemoryOperation.CONTEST):
-        return False
-    return not candidate_has_explicit_change(candidate)
+
+async def _link_replacement(
+    session: AsyncSession, version_ids: list[str], *, replacement_id: str
+) -> None:
+    if version_ids:
+        await session.execute(
+            update(MemoryVersionRow)
+            .where(MemoryVersionRow.id.in_(version_ids))
+            .values(superseded_by_version_id=replacement_id)
+        )

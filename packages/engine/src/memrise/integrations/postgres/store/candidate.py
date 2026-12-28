@@ -35,90 +35,9 @@ class PostgresCandidateRepository:
             row = await session.get(MemoryCandidateRow, candidate_stage_id)
             return candidate_stage_from_row(row) if row is not None else None
 
-    async def save_candidate_stage(self, stage: MemoryCandidateStage) -> str:
-        promoted = CandidateStageStatus.PROMOTED.value
-        mapping = {
-            "id": stage.id,
-            "episode_id": stage.episode_id,
-            "namespace_id": stage.namespace_id,
-            "agent_id": stage.agent_id,
-            "user_id": stage.user_id,
-            "project_id": stage.project_id,
-            "candidate_index": stage.candidate_index,
-            "schema_version": stage.schema_version,
-            "model_name": stage.model_name,
-            "prompt_version": stage.prompt_version,
-            "classification": deepcopy(stage.classification),
-            "candidate": deepcopy(stage.candidate),
-            "memory_type": stage.memory_type,
-            "subject": stage.subject,
-            "key": stage.key,
-            "evidence_quote": stage.evidence_quote,
-            "status": stage.status.value,
-            "promotion_score": stage.promotion_score,
-            "rejection_reason": stage.rejection_reason,
-            "memory_version_id": stage.memory_version_id,
-            "created_at": stage.created_at,
-            "updated_at": stage.updated_at,
-        }
+    async def save_candidate_stages(self, stages: list[MemoryCandidateStage]) -> list[str]:
         async with session_scope(self._session_factory) as session:
-            inserted_id = await session.scalar(
-                insert(MemoryCandidateRow)
-                .values(mapping)
-                .on_conflict_do_update(
-                    index_elements=["episode_id", "candidate_index"],
-                    set_={
-                        "schema_version": stage.schema_version,
-                        "model_name": stage.model_name,
-                        "prompt_version": stage.prompt_version,
-                        "classification": deepcopy(stage.classification),
-                        "candidate": deepcopy(stage.candidate),
-                        "memory_type": stage.memory_type,
-                        "subject": stage.subject,
-                        "key": stage.key,
-                        "evidence_quote": stage.evidence_quote,
-                        "promotion_score": stage.promotion_score,
-                        "updated_at": stage.updated_at,
-                        "status": case(
-                            (
-                                MemoryCandidateRow.status == promoted,
-                                MemoryCandidateRow.status,
-                            ),
-                            else_=stage.status.value,
-                        ),
-                        "rejection_reason": case(
-                            (
-                                MemoryCandidateRow.status == promoted,
-                                MemoryCandidateRow.rejection_reason,
-                            ),
-                            else_=stage.rejection_reason,
-                        ),
-                        "memory_version_id": case(
-                            (
-                                MemoryCandidateRow.status == promoted,
-                                MemoryCandidateRow.memory_version_id,
-                            ),
-                            else_=stage.memory_version_id,
-                        ),
-                    },
-                )
-                .returning(MemoryCandidateRow.id)
-            )
-            if inserted_id is not None:
-                return inserted_id
-            existing = await session.scalar(
-                select(MemoryCandidateRow.id).where(
-                    MemoryCandidateRow.episode_id == stage.episode_id,
-                    MemoryCandidateRow.candidate_index == stage.candidate_index,
-                )
-            )
-            if existing is None:
-                msg = (
-                    "candidate stage conflict could not be resolved for episode "
-                    f"{stage.episode_id!r} index {stage.candidate_index}"
-                )
-                raise RuntimeError(msg)
-            return existing
+            return [await _upsert_stage(session, stage) for stage in stages]
 
     async def update_candidate_stage(
         self,
@@ -136,3 +55,75 @@ class PostgresCandidateRepository:
             row.memory_version_id = memory_version_id
             row.rejection_reason = rejection_reason
             row.updated_at = utc_now()
+
+
+async def _upsert_stage(session: AsyncSession, stage: MemoryCandidateStage) -> str:
+    promoted = CandidateStageStatus.PROMOTED.value
+    mapping = {
+        "id": stage.id,
+        "episode_id": stage.episode_id,
+        "namespace_id": stage.namespace_id,
+        "agent_id": stage.agent_id,
+        "user_id": stage.user_id,
+        "project_id": stage.project_id,
+        "candidate_index": stage.candidate_index,
+        "schema_version": stage.schema_version,
+        "model_name": stage.model_name,
+        "prompt_version": stage.prompt_version,
+        "classification": deepcopy(stage.classification),
+        "candidate": deepcopy(stage.candidate),
+        "memory_type": stage.memory_type,
+        "subject": stage.subject,
+        "key": stage.key,
+        "evidence_quote": stage.evidence_quote,
+        "status": stage.status.value,
+        "promotion_score": stage.promotion_score,
+        "rejection_reason": stage.rejection_reason,
+        "memory_version_id": stage.memory_version_id,
+        "created_at": stage.created_at,
+        "updated_at": stage.updated_at,
+    }
+    stage_id = await session.scalar(
+        insert(MemoryCandidateRow)
+        .values(mapping)
+        .on_conflict_do_update(
+            index_elements=["episode_id", "candidate_index"],
+            set_={
+                "schema_version": stage.schema_version,
+                "model_name": stage.model_name,
+                "prompt_version": stage.prompt_version,
+                "classification": deepcopy(stage.classification),
+                "candidate": deepcopy(stage.candidate),
+                "memory_type": stage.memory_type,
+                "subject": stage.subject,
+                "key": stage.key,
+                "evidence_quote": stage.evidence_quote,
+                "promotion_score": stage.promotion_score,
+                "updated_at": stage.updated_at,
+                "status": case(
+                    (
+                        MemoryCandidateRow.status == promoted,
+                        MemoryCandidateRow.status,
+                    ),
+                    else_=stage.status.value,
+                ),
+                "rejection_reason": case(
+                    (
+                        MemoryCandidateRow.status == promoted,
+                        MemoryCandidateRow.rejection_reason,
+                    ),
+                    else_=stage.rejection_reason,
+                ),
+                "memory_version_id": case(
+                    (
+                        MemoryCandidateRow.status == promoted,
+                        MemoryCandidateRow.memory_version_id,
+                    ),
+                    else_=stage.memory_version_id,
+                ),
+            },
+        )
+        .returning(MemoryCandidateRow.id)
+    )
+    assert stage_id is not None  # DO UPDATE always returns the row
+    return stage_id

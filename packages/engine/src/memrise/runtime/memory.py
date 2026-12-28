@@ -1,8 +1,11 @@
 from __future__ import annotations
 
 import asyncio
+import hashlib
+import json
 from typing import Any
 
+from memrise.consolidation.session_consolidation import episodes_in_request
 from memrise.core.enums import (
     Criticality,
     EpisodeKind,
@@ -13,6 +16,7 @@ from memrise.core.enums import (
     MemoryStatus,
     MemoryType,
 )
+from memrise.core.errors import MemoryRejectedError, RetrievalNotFoundError
 from memrise.core.graph import GraphSearchRequest, clamp_graph_depth
 from memrise.core.models import BackgroundJob, CanonicalMemory, Episode, Feedback
 from memrise.core.time import utc_now
@@ -72,6 +76,13 @@ from memrise.schemas.responses import (
     RetrievedMemory,
     RetrieveResponse,
 )
+from memrise.write.extraction_validation import SECRET_REJECTION, embedding_text_for_candidate
+from memrise.write.secret_detection import candidate_contains_secret, contains_secret_like_text
+
+EVIDENCE_LIMIT = 2_000
+# Scan more paths than are returned, because some belong to other agents or users.
+GRAPH_SCAN_LIMIT = 100
+GRAPH_PATH_LIMIT = 20
 
 
 class Memrise:
@@ -234,24 +245,6 @@ class Memrise:
             user_id=request.user_id,
             project_id=request.project_id,
         )
-        source_episode_id: str | None = None
-        source_episode_ids: list[str] = []
-        if request.source_episode_content:
-            source_episode_id = self._ids.new_id("episode")
-            episode = Episode(
-                id=source_episode_id,
-                namespace_id=request.namespace_id,
-                agent_id=request.agent_id,
-                user_id=request.user_id,
-                session_id=f"structured:{source_episode_id}",
-                project_id=request.project_id,
-                kind=EpisodeKind.ENVIRONMENT_OBSERVATION,
-                content=request.source_episode_content,
-                metadata=request.source_episode_metadata,
-                created_at=self._clock.now(),
-            )
-            await self._store.save_episode(episode)
-            source_episode_ids.append(source_episode_id)
         candidate = ExtractedMemoryCandidate(
             type=request.type,
             subject=request.subject,
@@ -261,9 +254,9 @@ class Memrise:
             confidence=request.confidence,
             importance=request.importance,
             criticality=request.criticality,
-            operation_hint=None,
             valid_until=request.valid_until,
-            evidence_quote=request.source_episode_content or request.content,
+            evidence_quote=(request.source_episode_content or request.content)[:EVIDENCE_LIMIT],
+            applicability=request.applicability,
             graph_relations=[
                 ExtractedGraphRelation(
                     source=relation.source,
@@ -275,24 +268,38 @@ class Memrise:
                 for relation in request.graph_relations
             ],
         )
-        embedding = await self._embedding_provider.embed(request.content)
-        apply_outcome = await self._store.apply_candidate(
+        if candidate_contains_secret(candidate) or contains_secret_like_text(
+            request.source_episode_content or ""
+        ):
+            raise MemoryRejectedError(SECRET_REJECTION)
+        embedding = await self._embedding_provider.embed(embedding_text_for_candidate(candidate))
+        source_episode_id: str | None = None
+        if request.source_episode_content:
+            source_episode_id = self._ids.new_id("episode")
+            await self._store.save_episode(
+                Episode(
+                    id=source_episode_id,
+                    namespace_id=request.namespace_id,
+                    agent_id=request.agent_id,
+                    user_id=request.user_id,
+                    session_id=f"structured:{source_episode_id}",
+                    project_id=request.project_id,
+                    kind=EpisodeKind.ENVIRONMENT_OBSERVATION,
+                    content=request.source_episode_content,
+                    metadata=request.source_episode_metadata,
+                    created_at=self._clock.now(),
+                )
+            )
+        outcome = await self._store.apply_candidate(
             scope=scope,
             candidate=candidate,
-            source_episode_ids=source_episode_ids,
+            source_episode_ids=[source_episode_id] if source_episode_id else [],
             embedding=embedding,
+            explicit=True,
         )
-        memory = apply_outcome.memory
+        memory = outcome.memory
         if memory is None:
-            existing = await self._store.find_current_memory(
-                scope=scope,
-                subject=request.subject,
-                key=request.key,
-            )
-            if existing is None:
-                msg = "structured memory was rejected and no current memory exists"
-                raise RuntimeError(msg)
-            memory = existing
+            raise MemoryRejectedError(outcome.skip_reason or "reconcile:noop")
         await self._store.schedule_graph_projection(
             memory=memory, relations=candidate.graph_relations
         )
@@ -480,9 +487,23 @@ class Memrise:
         job_id = await self._jobs.enqueue(
             job_type=JobType.CONSOLIDATE_SESSION,
             payload=request.model_dump(exclude_none=True),
-            dedupe_key=f"consolidate:{request.namespace_id}:{request.agent_id}:{request.session_id}",
+            dedupe_key=await self._consolidation_key(request),
         )
         return ConsolidateResponse(job_id=job_id, accepted=True)
+
+    async def _consolidation_key(self, request: ConsolidateRequest) -> str:
+        """Same scope and same episodes give the same job; new episodes give a new one."""
+        episodes = episodes_in_request(
+            await self._store.list_session_episodes(
+                namespace_id=request.namespace_id,
+                agent_id=request.agent_id,
+                session_id=request.session_id,
+            ),
+            request,
+        )
+        state = [request.model_dump(), len(episodes), episodes[-1].id if episodes else None]
+        digest = hashlib.sha256(json.dumps(state, sort_keys=True).encode()).hexdigest()
+        return f"consolidate:{digest}"
 
     async def list_memories(
         self,
@@ -537,6 +558,8 @@ class Memrise:
         ]
 
     async def get_retrieval(self, retrieval_id: str) -> RetrievalDetail:
+        if not await self._store.retrieval_exists(retrieval_id):
+            raise RetrievalNotFoundError(retrieval_id)
         items = await self._store.get_retrieval_items(retrieval_id)
         return RetrievalDetail(
             retrieval_id=retrieval_id,
@@ -588,22 +611,38 @@ class Memrise:
         project_id: str | None = None,
         hops: int = 1,
     ) -> GraphNeighborhoodResponse:
-        del agent_id, user_id
+        depth = clamp_graph_depth(hops)
         if query and query.startswith("node-"):
             paths = await self._graph_repository.get_neighborhood(
                 node_uid=query,
                 namespace_id=namespace_id,
-                depth=clamp_graph_depth(hops),
+                depth=depth,
             )
         else:
             paths = await self._graph_repository.search(
                 GraphSearchRequest(
                     namespace_id=namespace_id,
                     query=query or "",
-                    depth=clamp_graph_depth(hops),
+                    depth=depth,
+                    max_paths=GRAPH_SCAN_LIMIT,
                 )
             )
-        return build_graph_neighborhood_response(paths, project_id=project_id)
+        # Graph nodes are shared across a namespace, so visibility comes from the live
+        # memories behind each path, not from the graph itself.
+        visible = await self._store.get_memories_by_version_ids(
+            scope=scope_from_namespace_agent(
+                namespace_id=namespace_id,
+                agent_id=agent_id,
+                user_id=user_id,
+                project_id=project_id,
+            ),
+            version_ids=sorted({vid for path in paths for vid in path.source_memory_version_ids}),
+            user_id_is_wildcard=user_id is None,
+            project_id_is_wildcard=project_id is None,
+        )
+        visible_ids = {memory.version.id for memory in visible}
+        paths = [path for path in paths if visible_ids.issuperset(path.source_memory_version_ids)]
+        return build_graph_neighborhood_response(paths[:GRAPH_PATH_LIMIT], project_id=project_id)
 
     async def wait_for_job(
         self,

@@ -2,6 +2,7 @@ from dataclasses import dataclass
 
 from memrise.core.embeddings import cosine_similarity
 from memrise.core.models import CanonicalMemory
+from memrise.learning.restatement import Statement, facts_may_differ, numbers_differ
 
 # Pairs whose cosine sits in this band are too close to be clearly distinct but
 # too far to auto-merge, so an LLM equivalence judge decides. text-embedding-v4
@@ -39,6 +40,14 @@ def _same_scope(a: CanonicalMemory, b: CanonicalMemory) -> bool:
     )
 
 
+def _statement(memory: CanonicalMemory) -> Statement:
+    return Statement(subject=memory.identity.subject, content=memory.version.content)
+
+
+def _may_differ(a: CanonicalMemory, b: CanonicalMemory) -> bool:
+    return facts_may_differ(_statement(a), _statement(b))
+
+
 def find_duplicate_clusters(
     memories: list[CanonicalMemory],
     *,
@@ -53,7 +62,8 @@ def find_duplicate_clusters(
     (usefulness+confidence, then newest version) seeds each cluster and survives.
 
     Pure and deterministic so it can be unit-tested without a database or model.
-    Only memories carrying an embedding from the same model are comparable.
+    Only memories carrying an embedding from the same model are comparable. A memory
+    whose wording may state a different fact than any member never joins the cluster.
     """
     embeddable = [
         (memory, embedding)
@@ -77,6 +87,8 @@ def find_duplicate_clusters(
                 if seed.version.embedding_model != other.version.embedding_model:
                     continue
                 if not _same_scope(seed, other):
+                    continue
+                if any(_may_differ(member, other) for member, _ in members):
                     continue
                 if any(
                     cosine_similarity(member_vector, other_vector) >= threshold
@@ -108,10 +120,11 @@ def find_duplicate_candidate_pairs(
 ) -> list[CandidatePair]:
     """Same-scope, same-model pairs whose cosine sits in the uncertain band.
 
-    Above ``ceiling`` the embedding auto-merges; below ``floor`` the memories are
-    treated as unrelated. Pairs in between are ambiguous to the embedding, so they
-    are handed to the LLM equivalence judge. Highest-similarity pairs come first
-    and the list is capped at ``limit`` to bound model cost.
+    Above ``ceiling`` the embedding auto-merges unless the wording may state another
+    fact; below ``floor`` the memories are treated as unrelated. Everything else is
+    ambiguous to the embedding, so it is handed to the LLM equivalence judge. Pairs
+    with different numbers are never duplicates and never reach the judge.
+    Highest-similarity pairs come first and the list is capped at ``limit`` to bound model cost.
     """
     embeddable = [
         (memory, embedding)
@@ -127,8 +140,12 @@ def find_duplicate_candidate_pairs(
                 continue
             if not _same_scope(left, right):
                 continue
+            if numbers_differ(left.version.content, right.version.content):
+                continue
             similarity = cosine_similarity(left_vector, right_vector)
-            if floor <= similarity < ceiling:
+            if similarity < floor:
+                continue
+            if similarity < ceiling or _may_differ(left, right):
                 pairs.append(CandidatePair(left=left, right=right, similarity=similarity))
     pairs.sort(key=lambda pair: pair.similarity, reverse=True)
     return pairs[:limit]

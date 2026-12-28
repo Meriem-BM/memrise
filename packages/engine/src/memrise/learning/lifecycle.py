@@ -1,6 +1,7 @@
 from dataclasses import dataclass
 from datetime import datetime
 
+from memrise.core.enums import MemoryStatus
 from memrise.ports.graph_repository import GraphRepository
 from memrise.ports.graph_store import GraphClaimStore
 from memrise.ports.repositories import MemoryStore
@@ -26,6 +27,31 @@ def decayed_usefulness(
         return current
     factor = 0.5 ** (elapsed_seconds / (half_life_days * 86_400))
     return USEFULNESS_NEUTRAL + (current - USEFULNESS_NEUTRAL) * factor
+
+
+@dataclass(frozen=True, slots=True)
+class LiveVersion:
+    version_id: str
+    version_number: int
+    status: MemoryStatus
+    strength: float
+
+
+def contest_winner(versions: list[LiveVersion], *, margin: float) -> str | None:
+    """Pick the live version that should stand alone, or None while it is undecided.
+
+    An active version already won, so leftover contested siblings lose to it. Otherwise
+    the strongest contested version wins once it leads every rival by ``margin``.
+    """
+    active = [version for version in versions if version.status == MemoryStatus.ACTIVE]
+    if active:
+        return max(active, key=lambda version: version.version_number).version_id
+    ranked = sorted(versions, key=lambda version: version.strength, reverse=True)
+    if not ranked:
+        return None
+    if len(ranked) > 1 and ranked[0].strength - ranked[1].strength < margin:
+        return None
+    return ranked[0].version_id
 
 
 @dataclass(frozen=True, slots=True)

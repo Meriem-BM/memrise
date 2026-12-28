@@ -8,6 +8,11 @@ class MemorySettings(BaseSettings):
     database_url: str | None = Field(default=None, alias="DATABASE_URL")
     memrise_worker_id: str = Field(default="worker-1", alias="MEMRISE_WORKER_ID")
     memrise_job_poll_seconds: float = Field(default=1.0, alias="MEMRISE_JOB_POLL_SECONDS")
+    memrise_job_lease_seconds: float = Field(
+        default=900.0,
+        ge=30,
+        alias="MEMRISE_JOB_LEASE_SECONDS",
+    )
     memrise_graph_query_timeout_seconds: float = Field(
         default=2.0,
         alias="MEMRISE_GRAPH_QUERY_TIMEOUT_SECONDS",

@@ -83,8 +83,8 @@ class JobProcessor:
             return False
         try:
             await self.process(job)
-            await jobs.complete(job.id)
+            await jobs.complete(job.id, attempt=job.attempts)
         except Exception as exc:
-            await jobs.fail(job.id, str(exc))
+            await jobs.fail(job.id, str(exc), attempt=job.attempts)
             raise
         return True

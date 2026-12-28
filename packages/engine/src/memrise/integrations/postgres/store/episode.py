@@ -113,11 +113,13 @@ class PostgresEpisodeRepository:
         async with self._session_factory() as session:
             rows = (
                 await session.scalars(
-                    select(EpisodeRow).where(
+                    select(EpisodeRow)
+                    .where(
                         EpisodeRow.namespace_id == namespace_id,
                         EpisodeRow.agent_id == agent_id,
                         EpisodeRow.session_id == session_id,
                     )
+                    .order_by(EpisodeRow.created_at, EpisodeRow.id)
                 )
             ).all()
             return [episode_from_row(row) for row in rows]

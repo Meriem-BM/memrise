@@ -33,7 +33,11 @@ def build_postgres_memory(settings: MemorySettings) -> Memrise:
         hnsw_iterative_scan=settings.memrise_hnsw_iterative_scan,
         hnsw_ef_search=settings.memrise_hnsw_ef_search,
     )
-    jobs = PostgresJobQueue(session_factory, id_generator=id_generator)
+    jobs = PostgresJobQueue(
+        session_factory,
+        id_generator=id_generator,
+        lease_seconds=settings.memrise_job_lease_seconds,
+    )
     graph_repository = AgeGraphRepository(
         session_factory,
         id_generator=id_generator,

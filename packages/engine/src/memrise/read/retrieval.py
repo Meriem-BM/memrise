@@ -25,6 +25,11 @@ from memrise.read.ranking import RankingConfig, normalized_rrf_score
 
 # Per-channel candidate cap for the SQL-backed lexical and semantic searches.
 CHANNEL_LIMIT = 50
+# must_include memories are packed first within a small reservation. Relevant ones that
+# overflow it may use up to the second share, which keeps room for normal memories.
+CRITICAL_RESERVED_SHARE = 0.2
+CRITICAL_RESERVED_COUNT = 3
+CRITICAL_RELEVANT_SHARE = 0.5
 # Bounded pool of must_include memories considered for the critical reservation.
 CRITICAL_CHANNEL_LIMIT = 20
 
@@ -197,7 +202,7 @@ class RetrievalService:
                 scope=scope, query=query, graph_hops=graph_hops, admit=admissible
             ),
         )
-        critical = self._select_critical(critical_pool, query, token_budget)
+        critical, critical_overflow = self._order_critical(critical_pool, query, token_budget)
         lexical_scores = {c.memory.version.id: c.score for c in lexical}
         semantic_scores = {c.memory.version.id: c.score for c in semantic}
 
@@ -240,7 +245,7 @@ class RetrievalService:
             ),
             reverse=True,
         )
-        selected = self._pack(critical, ranked[:limit], token_budget)
+        selected = self._pack([*critical, *ranked[:limit], *critical_overflow], token_budget)
         selected_ids = {memory.version.id for memory in selected}
         retrieval_id = self._ids.new_id("retrieval")
         trace = RetrievalTrace(
@@ -254,7 +259,19 @@ class RetrievalService:
             created_at=utc_now(),
         )
         best_source = _best_source_by_version(lexical + structured + semantic + graph)
-        items: list[RetrievalItem] = []
+        items = [
+            RetrievalItem(
+                retrieval_id=retrieval_id,
+                memory_version_id=memory.version.id,
+                source_type=RetrievalSourceType.CRITICAL,
+                original_rank=rank,
+                final_rank=rank,
+                usefulness_score=memory.version.usefulness_score,
+                selected_for_context=memory.version.id in selected_ids,
+                token_count=self._token_counter.count(memory.version.content),
+            )
+            for rank, memory in enumerate([*critical, *critical_overflow], start=1)
+        ]
         for rank, memory in enumerate(ranked, start=1):
             candidate = best_source.get(memory.version.id)
             is_graph = candidate is not None and candidate.source_type == RetrievalSourceType.GRAPH
@@ -279,9 +296,11 @@ class RetrievalService:
                 )
             )
         await self._store.save_retrieval_trace(trace, items)
-        context = "\n".join(f"- {memory.version.content}" for memory in selected)
+        context = "\n".join(_context_line(memory) for memory in selected)
         used_tokens = self._token_counter.count(context)
-        selected_critical = [memory for memory in critical if memory.version.id in selected_ids]
+        selected_critical = [
+            memory for memory in selected if memory.version.criticality == Criticality.MUST_INCLUDE
+        ]
         selected_normal = [
             memory for memory in selected if memory.version.criticality != Criticality.MUST_INCLUDE
         ]
@@ -506,46 +525,52 @@ class RetrievalService:
             return False
         return True
 
-    def _select_critical(
+    def _order_critical(
         self,
         memories: list[CanonicalMemory],
         query: str,
         token_budget: int,
-    ) -> list[CanonicalMemory]:
-        critical_budget = max(1, int(token_budget * 0.2))
-        selected: list[CanonicalMemory] = []
+    ) -> tuple[list[CanonicalMemory], list[CanonicalMemory]]:
+        """Split critical memories into those packed before and after normal results."""
+        first: list[CanonicalMemory] = []
+        overflow: list[CanonicalMemory] = []
         used = 0
-        for memory in sorted(
-            [item for item in memories if item.version.criticality == Criticality.MUST_INCLUDE],
-            key=lambda item: lexical_score(query, item),
-            reverse=True,
-        ):
-            cost = self._token_counter.count(memory.version.content)
-            if len(selected) >= 3 or used + cost > critical_budget:
-                break
-            selected.append(memory)
-            used += cost
-        return selected
+        for memory in sorted(memories, key=lambda item: lexical_score(query, item), reverse=True):
+            cost = self._context_cost(memory)
+            reserved = (
+                len(first) < CRITICAL_RESERVED_COUNT
+                and used + cost <= token_budget * CRITICAL_RESERVED_SHARE
+            )
+            relevant = (
+                lexical_score(query, memory) > 0.0
+                and used + cost <= token_budget * CRITICAL_RELEVANT_SHARE
+            )
+            if reserved or relevant:
+                first.append(memory)
+                used += cost
+            else:
+                overflow.append(memory)
+        return first, overflow
 
-    def _pack(
-        self,
-        critical: list[CanonicalMemory],
-        ranked: list[CanonicalMemory],
-        token_budget: int,
-    ) -> list[CanonicalMemory]:
+    def _pack(self, ordered: list[CanonicalMemory], token_budget: int) -> list[CanonicalMemory]:
         selected: list[CanonicalMemory] = []
         seen: set[str] = set()
         used = 0
-        for memory in [*critical, *ranked]:
-            if memory.version.id in seen:
-                continue
-            cost = self._token_counter.count(memory.version.content)
-            if used + cost > token_budget:
+        for memory in ordered:
+            cost = self._context_cost(memory)
+            if memory.version.id in seen or used + cost > token_budget:
                 continue
             selected.append(memory)
             seen.add(memory.version.id)
             used += cost
         return selected
+
+    def _context_cost(self, memory: CanonicalMemory) -> int:
+        return self._token_counter.count(_context_line(memory))
+
+
+def _context_line(memory: CanonicalMemory) -> str:
+    return f"- {memory.version.content}"
 
 
 def _channel_candidates(

@@ -9,7 +9,6 @@ from memrise.core.enums import (
     Criticality,
     JobStatus,
     JobType,
-    MemoryOperation,
     MemoryStatus,
     MemoryType,
 )
@@ -30,12 +29,18 @@ from memrise.core.models import (
     Scope,
 )
 from memrise.core.text import normalize_lookup
-from memrise.learning.apply import SEMANTIC_EQUIVALENCE_THRESHOLD, MemoryApplyService
-from memrise.learning.lifecycle import HARMFUL_ARCHIVE_THRESHOLD, decayed_usefulness
+from memrise.learning.apply import MemoryApplyService
+from memrise.learning.lifecycle import (
+    HARMFUL_ARCHIVE_THRESHOLD,
+    LiveVersion,
+    contest_winner,
+    decayed_usefulness,
+)
 from memrise.learning.policy import DefaultFeedbackPolicy
 from memrise.learning.reconciliation import (
     Reconciler,
     candidate_has_explicit_change,
+    restates_neighbour,
     same_memory_value,
 )
 from memrise.ports.ids import IdGenerator
@@ -60,12 +65,6 @@ def _with_version(memory: CanonicalMemory, **changes: object) -> CanonicalMemory
 
 def _search_terms(text: str) -> set[str]:
     return {part.strip(".,:;!?()[]{}\"'").lower() for part in text.split() if part.strip()}
-
-
-def _eligible_for_cross_subject_dedup(candidate: ExtractedMemoryCandidate) -> bool:
-    if candidate.operation_hint in (MemoryOperation.SUPERSEDE, MemoryOperation.CONTEST):
-        return False
-    return not candidate_has_explicit_change(candidate)
 
 
 def make_memory(
@@ -186,13 +185,14 @@ class MemoryStoreStub:
         agent_id: str,
         session_id: str,
     ) -> list[Episode]:
-        return [
+        episodes = [
             episode
             for episode in self.episodes.values()
             if episode.namespace_id == namespace_id
             and episode.agent_id == agent_id
             and episode.session_id == session_id
         ]
+        return sorted(episodes, key=lambda episode: (episode.created_at, episode.id))
 
     async def list_active_memories(
         self,
@@ -280,34 +280,52 @@ class MemoryStoreStub:
         return decayed
 
     async def resolve_contested(self, *, now: datetime, margin: float) -> int:
-        contested_by_memory: dict[str, list[CanonicalMemory]] = {}
-        for memory in self.memories:
-            if memory.version.status == MemoryStatus.CONTESTED:
-                contested_by_memory.setdefault(memory.identity.id, []).append(memory)
         resolved = 0
-        for versions in contested_by_memory.values():
-            if len(versions) < 2:
-                continue
-            versions.sort(key=lambda item: item.version.version_number)
-            loser, winner = sorted(
-                versions[-2:],
-                key=lambda item: item.version.usefulness_score + item.version.confidence,
-            )
-            gap = (winner.version.usefulness_score + winner.version.confidence) - (
-                loser.version.usefulness_score + loser.version.confidence
-            )
-            if gap < margin:
-                continue
-            self._replace_version(_with_version(winner, status=MemoryStatus.ACTIVE))
-            self._replace_version(
-                _with_version(
-                    loser,
-                    status=MemoryStatus.SUPERSEDED,
-                    superseded_by_version_id=winner.version.id,
+        contested_ids = {
+            memory.identity.id
+            for memory in self.memories
+            if memory.version.status == MemoryStatus.CONTESTED
+        }
+        for memory_id in contested_ids:
+            live = [
+                LiveVersion(
+                    memory.version.id,
+                    memory.version.version_number,
+                    memory.version.status,
+                    memory.version.usefulness_score + memory.version.confidence,
                 )
+                for memory in self._live_versions(memory_id)
+            ]
+            winner_id = contest_winner(live, margin=margin)
+            if winner_id is None:
+                continue
+            self._retire_live_versions(memory_id, replacement_id=winner_id, now=now)
+            winner = next(memory for memory in self.memories if memory.version.id == winner_id)
+            self._replace_version(
+                _with_version(winner, status=MemoryStatus.ACTIVE, superseded_by_version_id=None)
             )
             resolved += 1
         return resolved
+
+    def _live_versions(self, memory_id: str) -> list[CanonicalMemory]:
+        return [
+            memory
+            for memory in self.memories
+            if memory.identity.id == memory_id
+            and memory.version.status in (MemoryStatus.ACTIVE, MemoryStatus.CONTESTED)
+        ]
+
+    def _retire_live_versions(self, memory_id: str, *, replacement_id: str, now: datetime) -> None:
+        for memory in self._live_versions(memory_id):
+            if memory.version.id != replacement_id:
+                self._replace_version(
+                    _with_version(
+                        memory,
+                        status=MemoryStatus.SUPERSEDED,
+                        valid_until=now,
+                        superseded_by_version_id=replacement_id,
+                    )
+                )
 
     def _replace_version(self, memory: CanonicalMemory) -> None:
         self.memories = [
@@ -413,10 +431,16 @@ class MemoryStoreStub:
         *,
         scope: Scope,
         version_ids: list[str],
+        user_id_is_wildcard: bool = False,
+        project_id_is_wildcard: bool = False,
     ) -> list[CanonicalMemory]:
         wanted = set(version_ids)
         return [
-            memory for memory in self._live_scope_memories(scope) if memory.version.id in wanted
+            memory
+            for memory in self._live_scope_memories(
+                scope, any_user=user_id_is_wildcard, any_project=project_id_is_wildcard
+            )
+            if memory.version.id in wanted
         ]
 
     async def search_lexical(
@@ -457,7 +481,9 @@ class MemoryStoreStub:
         scored.sort(key=lambda item: item[1], reverse=True)
         return scored[:limit]
 
-    def _live_scope_memories(self, scope: Scope) -> list[CanonicalMemory]:
+    def _live_scope_memories(
+        self, scope: Scope, *, any_user: bool = False, any_project: bool = False
+    ) -> list[CanonicalMemory]:
         now = _utc_now()
         results: list[CanonicalMemory] = []
         for memory in self.memories:
@@ -465,9 +491,9 @@ class MemoryStoreStub:
             version = memory.version
             if identity.namespace_id != scope.namespace_id or identity.agent_id != scope.agent_id:
                 continue
-            if identity.user_id is not None and identity.user_id != scope.user_id:
+            if not any_user and identity.user_id not in (None, scope.user_id):
                 continue
-            if identity.project_id is not None and identity.project_id != scope.project_id:
+            if not any_project and identity.project_id not in (None, scope.project_id):
                 continue
             if version.status not in (MemoryStatus.ACTIVE, MemoryStatus.CONTESTED):
                 continue
@@ -496,82 +522,33 @@ class MemoryStoreStub:
                 return memory
         return None
 
-    def _find_semantic_duplicate(
+    def _find_restated_neighbour(
         self,
         *,
         scope: Scope,
         candidate: ExtractedMemoryCandidate,
         embedding: EmbeddingVector,
     ) -> CanonicalMemory | None:
-        if not embedding.values:
-            return None
-        best: CanonicalMemory | None = None
-        best_similarity = SEMANTIC_EQUIVALENCE_THRESHOLD
+        identity = (normalize_lookup(candidate.subject), normalize_lookup(candidate.key))
+        scored: list[tuple[float, CanonicalMemory]] = []
         for memory in self.memories:
-            identity = memory.identity
             version = memory.version
-            if (
-                identity.namespace_id != scope.namespace_id
-                or identity.agent_id != scope.agent_id
-                or identity.user_id != scope.user_id
-                or identity.project_id != scope.project_id
-            ):
+            if memory.identity.scope != scope or version.embedding is None:
                 continue
-            if normalize_lookup(identity.subject) != normalize_lookup(candidate.subject):
-                continue
-            if normalize_lookup(identity.key) == normalize_lookup(candidate.key):
-                continue
-            if version.status not in (MemoryStatus.ACTIVE, MemoryStatus.CONTESTED):
-                continue
-            if version.embedding is None:
-                continue
-            if version.embedding_model is not None and version.embedding_model != embedding.model:
-                continue
-            similarity = cosine_similarity(embedding.values, version.embedding)
-            if similarity >= best_similarity:
-                best = memory
-                best_similarity = similarity
-        return best
-
-    def _find_cross_subject_duplicate(
-        self,
-        *,
-        scope: Scope,
-        candidate: ExtractedMemoryCandidate,
-        embedding: EmbeddingVector,
-    ) -> CanonicalMemory | None:
-        if not embedding.values:
-            return None
-        candidate_subject = normalize_lookup(candidate.subject)
-        candidate_key = normalize_lookup(candidate.key)
-        best: CanonicalMemory | None = None
-        best_similarity = MERGE_SIMILARITY_THRESHOLD
-        for memory in self.memories:
-            identity = memory.identity
-            version = memory.version
-            if (
-                identity.namespace_id != scope.namespace_id
-                or identity.agent_id != scope.agent_id
-                or identity.user_id != scope.user_id
-                or identity.project_id != scope.project_id
-            ):
-                continue
-            if (
-                normalize_lookup(identity.subject) == candidate_subject
-                and normalize_lookup(identity.key) == candidate_key
+            if identity == (
+                normalize_lookup(memory.identity.subject),
+                normalize_lookup(memory.identity.key),
             ):
                 continue
             if version.status not in (MemoryStatus.ACTIVE, MemoryStatus.CONTESTED):
                 continue
-            if version.embedding is None:
-                continue
-            if version.embedding_model is not None and version.embedding_model != embedding.model:
+            if version.embedding_model not in (None, embedding.model):
                 continue
             similarity = cosine_similarity(embedding.values, version.embedding)
-            if similarity >= best_similarity:
-                best = memory
-                best_similarity = similarity
-        return best
+            if similarity >= MERGE_SIMILARITY_THRESHOLD:
+                scored.append((similarity, memory))
+        scored.sort(key=lambda item: item[0], reverse=True)
+        return next((memory for _, memory in scored if restates_neighbour(memory, candidate)), None)
 
     async def _find_latest_memory(
         self,
@@ -626,6 +603,7 @@ class MemoryStoreStub:
         candidate: ExtractedMemoryCandidate,
         source_episode_ids: list[str],
         embedding: EmbeddingVector,
+        explicit: bool = False,
     ) -> ApplyCandidateOutcome:
         existing = await self.find_current_memory(
             scope=scope,
@@ -633,7 +611,8 @@ class MemoryStoreStub:
             key=candidate.key,
         )
         if (
-            existing is not None
+            not explicit
+            and existing is not None
             and not same_memory_value(existing, candidate)
             and not candidate_has_explicit_change(candidate)
         ):
@@ -643,18 +622,12 @@ class MemoryStoreStub:
             )
             if historical_duplicate is not None:
                 return ApplyCandidateOutcome(skip_reason="reconcile:historical_duplicate")
-        if existing is None:
-            existing = self._find_semantic_duplicate(
-                scope=scope,
-                candidate=candidate,
-                embedding=embedding,
+        restates_existing = False
+        if existing is None and not explicit:
+            existing = self._find_restated_neighbour(
+                scope=scope, candidate=candidate, embedding=embedding
             )
-        if existing is None and _eligible_for_cross_subject_dedup(candidate):
-            existing = self._find_cross_subject_duplicate(
-                scope=scope,
-                candidate=candidate,
-                embedding=embedding,
-            )
+            restates_existing = existing is not None
         if existing is None:
             existing = await self._find_latest_memory(
                 scope=scope,
@@ -668,6 +641,16 @@ class MemoryStoreStub:
             source_episode_ids=source_episode_ids,
             embedding=embedding,
             now=_utc_now(),
+            latest_version_number=max(
+                (
+                    memory.version.version_number
+                    for memory in self.memories
+                    if existing is not None and memory.identity.id == existing.identity.id
+                ),
+                default=0,
+            ),
+            restates_existing=restates_existing,
+            explicit=explicit,
         )
         if plan is None:
             return ApplyCandidateOutcome(
@@ -724,23 +707,13 @@ class MemoryStoreStub:
             embedding=list(new_version.embedding.values),
             embedding_model=new_version.embedding.model,
         )
-        if new_version.supersede_existing_version_id is not None:
-            superseded_at = (
-                new_version.now
-                if new_version.supersede_existing_status == MemoryStatus.SUPERSEDED
-                else None
+        if new_version.supersede_existing_status == MemoryStatus.SUPERSEDED:
+            self._retire_live_versions(
+                memory.identity.id, replacement_id=version_id, now=new_version.now
             )
-            self.memories = [
-                _with_version(
-                    item,
-                    status=new_version.supersede_existing_status or item.version.status,
-                    valid_until=superseded_at or item.version.valid_until,
-                    superseded_by_version_id=version_id,
-                )
-                if item.version.id == new_version.supersede_existing_version_id
-                else item
-                for item in self.memories
-            ]
+        elif new_version.supersede_existing_status == MemoryStatus.CONTESTED:
+            assert existing is not None
+            self._replace_version(_with_version(existing, status=MemoryStatus.CONTESTED))
         self.memories.append(memory)
         for episode_id in new_version.source_episode_ids:
             self.sources.setdefault(memory.version.id, []).append(
@@ -764,7 +737,10 @@ class MemoryStoreStub:
     async def get_candidate_stage(self, candidate_stage_id: str) -> MemoryCandidateStage | None:
         return self.candidate_stages.get(candidate_stage_id)
 
-    async def save_candidate_stage(self, stage: MemoryCandidateStage) -> str:
+    async def save_candidate_stages(self, stages: list[MemoryCandidateStage]) -> list[str]:
+        return [self._save_candidate_stage(stage) for stage in stages]
+
+    def _save_candidate_stage(self, stage: MemoryCandidateStage) -> str:
         for existing in self.candidate_stages.values():
             if (
                 existing.episode_id == stage.episode_id
@@ -885,6 +861,9 @@ class MemoryStoreStub:
             for item in self.memories
         ]
         return updated_score
+
+    async def retrieval_exists(self, retrieval_id: str) -> bool:
+        return retrieval_id in self.retrieval_traces
 
     async def get_retrieval_items(self, retrieval_id: str) -> list[RetrievalItem]:
         return list(self.retrieval_items.get(retrieval_id, []))

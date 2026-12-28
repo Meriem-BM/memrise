@@ -6,7 +6,7 @@ from sqlalchemy import update as sa_update
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
-from memrise.core.enums import GraphClaimStatus
+from memrise.core.enums import GraphClaimStatus, MemoryStatus
 from memrise.core.graph import GraphClaim, GraphEntity
 from memrise.core.time import utc_now
 from memrise.graph.types import normalize_entity_name
@@ -14,6 +14,7 @@ from memrise.integrations.postgres.schema.models import (
     GraphClaimRow,
     GraphEntityMentionRow,
     GraphEntityRow,
+    MemoryVersionRow,
 )
 from memrise.integrations.postgres.session import session_scope
 
@@ -432,7 +433,27 @@ class PostgresGraphClaimStore:
             ).all()
             for row in rows:
                 row.status = GraphClaimStatus.EXPIRED.value
-            return len(rows)
+            # A claim cannot outlive the memory version that supports it.
+            retired = await session.execute(
+                sa_update(GraphClaimRow)
+                .where(
+                    GraphClaimRow.status == GraphClaimStatus.ACTIVE.value,
+                    GraphClaimRow.supporting_memory_version_id.in_(
+                        select(MemoryVersionRow.id).where(
+                            MemoryVersionRow.status.in_(
+                                [
+                                    MemoryStatus.SUPERSEDED.value,
+                                    MemoryStatus.EXPIRED.value,
+                                    MemoryStatus.DELETED.value,
+                                ]
+                            )
+                        )
+                    ),
+                )
+                .values(status=GraphClaimStatus.SUPERSEDED.value, valid_until=now)
+                .execution_options(synchronize_session=False)
+            )
+            return len(rows) + int(getattr(retired, "rowcount", 0) or 0)
 
     async def list_active_claims_by_subject_predicate(
         self,

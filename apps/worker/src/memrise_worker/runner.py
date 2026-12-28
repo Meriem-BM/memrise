@@ -37,10 +37,10 @@ class WorkerRunner:
             return False
         try:
             await self._memory.process_job(job)
-            await self._memory.jobs.complete(job.id)
+            await self._memory.jobs.complete(job.id, attempt=job.attempts)
             LOGGER.info("job completed", extra={"job_id": job.id, "job_type": job.type.value})
         except Exception as exc:
-            await self._memory.jobs.fail(job.id, str(exc))
+            await self._memory.jobs.fail(job.id, str(exc), attempt=job.attempts)
             LOGGER.exception("job failed", extra={"job_id": job.id, "job_type": job.type.value})
         return True
 

@@ -29,10 +29,6 @@ class JobQueueStub:
         del kwargs
         return "job-1"
 
-    async def find_job_id_by_dedupe_key(self, dedupe_key: str) -> str | None:
-        del dedupe_key
-        return None
-
     async def claim_next(self, *, worker_id: str):
         del worker_id
         return None
@@ -41,10 +37,10 @@ class JobQueueStub:
         del job_id
         return None
 
-    async def complete(self, job_id: str) -> None:
+    async def complete(self, job_id: str, *, attempt: int | None = None) -> None:
         del job_id
 
-    async def fail(self, job_id: str, error: str) -> None:
+    async def fail(self, job_id: str, error: str, *, attempt: int | None = None) -> None:
         del job_id, error
 
 

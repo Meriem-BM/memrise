@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import re
 from dataclasses import dataclass
 
 from memrise.core.enums import CandidateStageStatus, Criticality, MemoryOperation
@@ -11,17 +10,12 @@ from memrise.ports.providers import (
     ExtractionResult,
     Sensitivity,
 )
+from memrise.write.secret_detection import candidate_contains_secret
 
 MIN_EXTRACTED_CONFIDENCE = 0.35
 MIN_EXTRACTED_IMPORTANCE = 0.15
 PROMOTION_SCORE_THRESHOLD = 0.58
-
-_SECRET_PATTERNS = (
-    re.compile(r"\b(?:api[_-]?key|secret|password|token)\s*[:=]\s*\S+", re.IGNORECASE),
-    re.compile(r"\bBearer\s+[A-Za-z0-9._~+/=-]{16,}", re.IGNORECASE),
-    re.compile(r"\bsk-[A-Za-z0-9]{16,}"),
-    re.compile(r"\bAKIA[0-9A-Z]{16}\b"),
-)
+SECRET_REJECTION = "candidate:possible_secret"
 
 
 @dataclass(frozen=True, slots=True)
@@ -72,7 +66,6 @@ class ExtractionValidationPolicy:
             rejection_reason = self._rejection_reason(
                 candidate=candidate,
                 episode_content=episode_content,
-                sensitivity=classification.sensitivity,
                 durability=classification.durability,
                 promotion_score=promotion_score,
             )
@@ -109,10 +102,12 @@ class ExtractionValidationPolicy:
         *,
         candidate: ExtractedMemoryCandidate,
         episode_content: str,
-        sensitivity: Sensitivity,
         durability: EpisodeDurability,
         promotion_score: float,
     ) -> str | None:
+        # First, so a rejected secret is always recognised and never staged.
+        if candidate_contains_secret(candidate):
+            return SECRET_REJECTION
         if candidate.operation_hint == MemoryOperation.NOOP:
             return "candidate:noop"
         if candidate.confidence < MIN_EXTRACTED_CONFIDENCE:
@@ -121,10 +116,6 @@ class ExtractionValidationPolicy:
             return "candidate:low_importance"
         if not evidence_quote_matches(episode_content, candidate.evidence_quote):
             return "candidate:evidence_quote_missing"
-        if sensitivity == Sensitivity.POSSIBLE_SECRET and contains_secret_like_text(
-            f"{candidate.content}\n{candidate.evidence_quote}"
-        ):
-            return "candidate:possible_secret"
         if durability == EpisodeDurability.TEMPORARY and candidate.valid_until is None:
             return "candidate:temporary_without_valid_until"
         if (
@@ -139,10 +130,6 @@ def evidence_quote_matches(episode_content: str, evidence_quote: str) -> bool:
     normalized_episode = _normalize_for_evidence_match(episode_content)
     normalized_quote = _normalize_for_evidence_match(evidence_quote)
     return bool(normalized_quote) and normalized_quote in normalized_episode
-
-
-def contains_secret_like_text(text: str) -> bool:
-    return any(pattern.search(text) for pattern in _SECRET_PATTERNS)
 
 
 def embedding_text_for_candidate(candidate: ExtractedMemoryCandidate) -> str:

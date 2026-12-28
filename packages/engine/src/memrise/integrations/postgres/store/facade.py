@@ -121,9 +121,14 @@ class PostgresMemoryStore:
         *,
         scope: Scope,
         version_ids: list[str],
+        user_id_is_wildcard: bool = False,
+        project_id_is_wildcard: bool = False,
     ) -> list[CanonicalMemory]:
         return await self._memories.get_memories_by_version_ids(
-            scope=scope, version_ids=version_ids
+            scope=scope,
+            version_ids=version_ids,
+            user_id_is_wildcard=user_id_is_wildcard,
+            project_id_is_wildcard=project_id_is_wildcard,
         )
 
     async def supersede_memories_as_duplicates(
@@ -177,12 +182,14 @@ class PostgresMemoryStore:
         candidate: ExtractedMemoryCandidate,
         source_episode_ids: list[str],
         embedding: EmbeddingVector,
+        explicit: bool = False,
     ) -> ApplyCandidateOutcome:
         return await self._memories.apply_candidate(
             scope=scope,
             candidate=candidate,
             source_episode_ids=source_episode_ids,
             embedding=embedding,
+            explicit=explicit,
         )
 
     async def list_candidate_stages_for_episode(
@@ -193,8 +200,8 @@ class PostgresMemoryStore:
     async def get_candidate_stage(self, candidate_stage_id: str) -> MemoryCandidateStage | None:
         return await self._candidates.get_candidate_stage(candidate_stage_id)
 
-    async def save_candidate_stage(self, stage: MemoryCandidateStage) -> str:
-        return await self._candidates.save_candidate_stage(stage)
+    async def save_candidate_stages(self, stages: list[MemoryCandidateStage]) -> list[str]:
+        return await self._candidates.save_candidate_stages(stages)
 
     async def update_candidate_stage(
         self,
@@ -234,6 +241,9 @@ class PostgresMemoryStore:
 
     async def save_feedback(self, feedback: Feedback) -> float | None:
         return await self._retrievals.save_feedback(feedback)
+
+    async def retrieval_exists(self, retrieval_id: str) -> bool:
+        return await self._retrievals.retrieval_exists(retrieval_id)
 
     async def get_retrieval_items(self, retrieval_id: str) -> list[RetrievalItem]:
         return await self._retrievals.get_retrieval_items(retrieval_id)

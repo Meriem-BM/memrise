@@ -1,8 +1,9 @@
 from typing import Any, Self
 
-from pydantic import BaseModel, ConfigDict, Field, model_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 from memrise.core.enums import Criticality, EpisodeKind, FeedbackOutcome, FeedbackSource, MemoryType
+from memrise.core.time import parse_utc_timestamp
 
 
 class CaptureEvent(BaseModel):
@@ -76,7 +77,7 @@ class RememberRequest(BaseModel):
     agent_id: str = Field(min_length=1, max_length=128)
     subject: str = Field(min_length=1, max_length=512)
     key: str = Field(min_length=1, max_length=512)
-    content: str = Field(min_length=1, max_length=50_000)
+    content: str = Field(min_length=1, max_length=10_000)
     type: MemoryType
     user_id: str | None = Field(default=None, max_length=256)
     project_id: str | None = Field(default=None, max_length=256)
@@ -89,6 +90,11 @@ class RememberRequest(BaseModel):
     source_episode_metadata: dict[str, Any] = Field(default_factory=dict)
     graph_relations: list[GraphRelationInput] = Field(default_factory=list, max_length=20)
     valid_until: str | None = Field(default=None, max_length=64)
+
+    @field_validator("valid_until")
+    @classmethod
+    def validate_valid_until(cls, value: str | None) -> str | None:
+        return None if value is None else parse_utc_timestamp(value).isoformat()
 
     @model_validator(mode="before")
     @classmethod
