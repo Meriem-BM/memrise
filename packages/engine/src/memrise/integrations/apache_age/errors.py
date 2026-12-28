@@ -4,7 +4,3 @@ class AgeError(RuntimeError):
 
 class AgeUnavailableError(AgeError):
     """Raised when the AGE extension is not installed or cannot be loaded."""
-
-
-class AgeQueryError(AgeError):
-    """Raised when a controlled Cypher statement fails."""

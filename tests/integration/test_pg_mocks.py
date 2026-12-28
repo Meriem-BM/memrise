@@ -26,7 +26,7 @@ from tests.mocks.providers import (
 
 pytestmark = pytest.mark.asyncio
 
-DEMO_EPISODE = (
+EPISODE_TEXT = (
     "Atlas used npm before, but we now use pnpm. Never edit its generated lockfile manually."
 )
 
@@ -76,7 +76,7 @@ async def test_capture_uses_mock_completion_provider() -> None:
         events=[
             {
                 "kind": EpisodeKind.USER_MESSAGE,
-                "content": DEMO_EPISODE,
+                "content": EPISODE_TEXT,
                 "metadata": {},
             }
         ],
@@ -88,7 +88,7 @@ async def test_capture_uses_mock_completion_provider() -> None:
     await memory.process_job(job)
     await memory.jobs.complete(job.id)
     assert completion.captured
-    assert completion.captured[0][0] == DEMO_EPISODE
+    assert completion.captured[0][0] == EPISODE_TEXT
     assert completion.captured[0][1]["project_id"] == "atlas"
 
 

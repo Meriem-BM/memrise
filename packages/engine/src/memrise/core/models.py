@@ -26,17 +26,6 @@ class Scope:
     user_id: str | None = None
     project_id: str | None = None
 
-    def contains(self, other: Scope) -> bool:
-        if self.namespace_id != other.namespace_id:
-            return False
-        if self.agent_id != other.agent_id:
-            return False
-        if self.user_id is not None and other.user_id != self.user_id:
-            return False
-        if self.project_id is not None and other.project_id != self.project_id:
-            return False
-        return True
-
 
 @dataclass(frozen=True, slots=True)
 class Episode:

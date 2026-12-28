@@ -8,7 +8,7 @@ from memrise import Memrise
 from memrise.core.enums import EpisodeKind, FeedbackOutcome, FeedbackSource
 from tests.integration.db import database_url
 
-DEMO_EPISODE = (
+EPISODE_TEXT = (
     "Atlas used npm before, but we now use pnpm. Never edit its generated lockfile manually."
 )
 
@@ -109,7 +109,7 @@ async def test_vertical_slice_end_to_end() -> None:
         events=[
             {
                 "kind": EpisodeKind.USER_MESSAGE,
-                "content": DEMO_EPISODE,
+                "content": EPISODE_TEXT,
                 "metadata": {},
             }
         ],

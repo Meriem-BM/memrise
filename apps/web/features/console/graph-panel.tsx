@@ -359,7 +359,7 @@ function buildMemoryRelationGraph(turn: Turn | null): GraphData {
       nodeMap.set(targetId, {
         id: targetId,
         label: truncate(triple.target, 32),
-        color: targetBorderColor(triple.targetType),
+        color: "rgba(255,255,255,0.24)",
       });
     }
 
@@ -380,78 +380,19 @@ function buildMemoryRelationGraph(turn: Turn | null): GraphData {
 
 type MemoryLike = NonNullable<Turn["recall"]["rows"]>[number]["memory"];
 
-type MemoryTriple = {
-  source: string;
-  sourceType: string;
-  relation: string;
-  target: string;
-  targetType: string;
-};
+type MemoryTriple = { source: string; relation: string; target: string };
 
+/** Show a memory exactly as stored: its subject, its key, and its content. */
 function memoryToTriple(memory: MemoryLike): MemoryTriple {
-  const content = memory.content;
-  const lowerContent = content.toLowerCase();
-  const subject = normalizeSubject(memory.subject);
-  const key = memory.key.toLowerCase();
-
-  const name = extractName(content);
-  if (name || key.includes("user_name")) {
-    return {
-      source: "User",
-      sourceType: "Person",
-      relation: "HAS_NAME",
-      target: name ?? subject,
-      targetType: "Person",
-    };
-  }
-
-  if (lowerContent.includes("lockfile") || key.includes("lockfile")) {
-    return {
-      source: subject,
-      sourceType: "Component",
-      relation: "PROHIBITS",
-      target: "manual lockfile edits",
-      targetType: "Action",
-    };
-  }
-
-  const packageManager = extractPackageManager(content);
-  if (packageManager || key.includes("package_manager")) {
-    return {
-      source: subject,
-      sourceType: "Project",
-      relation: "USES",
-      target: packageManager ?? "package manager",
-      targetType: "Technology",
-    };
-  }
-
   return {
-    source: subject,
-    sourceType: humanize(memory.type),
+    source: normalizeSubject(memory.subject),
     relation: relationFromKey(memory.key),
-    target: content,
-    targetType: memory.criticality === "must_include" ? "Constraint" : "Memory",
+    target: memory.content,
   };
 }
 
 function normalizeSubject(value: string): string {
   return value.replaceAll("_", " ").replaceAll("-", " ").replace(/\s+/g, " ").trim();
-}
-
-function extractName(content: string): string | null {
-  const match =
-    content.match(/\bname\s+(?:is|as)\s+([A-Z][\p{L}\p{N}_-]*)/u) ??
-    content.match(/\bcalled\s+([A-Z][\p{L}\p{N}_-]*)/u);
-  return match?.[1] ?? null;
-}
-
-function extractPackageManager(content: string): string | null {
-  if (/\bpnpm\b/i.test(content)) return "pnpm";
-  if (/\bnpm\b/i.test(content)) return "npm";
-  if (/\byarn\b/i.test(content)) return "yarn";
-  if (/\bbun\b/i.test(content)) return "bun";
-  return null;
 }
 
 function relationFromKey(key: string): string {
@@ -463,27 +404,12 @@ function relationFromKey(key: string): string {
   );
 }
 
-function humanize(value: string): string {
-  return value
-    .split("_")
-    .filter(Boolean)
-    .map((part) => part[0]?.toUpperCase() + part.slice(1))
-    .join(" ");
-}
-
 function stableNodeId(prefix: string, label: string): string {
   const slug = label
     .toLowerCase()
     .replace(/[^a-z0-9]+/g, "-")
     .replace(/^-|-$/g, "");
   return `${prefix}-${slug || "node"}`;
-}
-
-function targetBorderColor(targetType: string): string {
-  if (targetType === "Technology") return "rgba(110, 231, 183, 0.5)";
-  if (targetType === "Action") return "rgba(248, 113, 113, 0.45)";
-  if (targetType === "Person") return "rgba(125, 211, 252, 0.5)";
-  return "rgba(255,255,255,0.24)";
 }
 
 function truncate(value: string, max: number): string {

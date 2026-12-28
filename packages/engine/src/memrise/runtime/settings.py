@@ -60,8 +60,6 @@ class MemorySettings(BaseSettings):
         default="https://dashscope-us.aliyuncs.com/compatible-mode/v1",
         alias="ALIBABA_CLOUD_BASE_URL",
     )
-    alibaba_cloud_workspace_id: str | None = Field(default=None, alias="ALIBABA_CLOUD_WORKSPACE_ID")
-    alibaba_cloud_region: str = Field(default="us-virginia", alias="ALIBABA_CLOUD_REGION")
     qwen_memory_model: str = Field(default="qwen3.6-flash", alias="QWEN_MEMORY_MODEL")
     qwen_embedding_model: str = Field(default="text-embedding-v4", alias="QWEN_EMBEDDING_MODEL")
     qwen_embedding_dimensions: int = Field(default=1024, alias="QWEN_EMBEDDING_DIMENSIONS")

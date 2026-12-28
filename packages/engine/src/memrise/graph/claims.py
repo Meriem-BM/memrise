@@ -30,7 +30,7 @@ async def persist_graph_claims(
     entities = []
     for candidate in projection.nodes:
         resolution = await entity_resolver.resolve(
-            mention=EntityMention(name=candidate.name, type_hint=candidate.node_type),
+            mention=EntityMention(name=candidate.name),
             namespace_id=projection.namespace_id,
             core_type=candidate.node_type,
             user_id=memory.identity.user_id,

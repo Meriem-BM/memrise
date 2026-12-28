@@ -2,7 +2,7 @@ import "server-only";
 
 import { createHighlighter, type Highlighter } from "shiki";
 
-export type HighlightLanguage = "ts" | "bash";
+type HighlightLanguage = "ts" | "bash";
 
 type Highlightable = { id: string; code: string; language: HighlightLanguage };
 
@@ -16,7 +16,7 @@ function getHighlighter(): Promise<Highlighter> {
   return highlighterPromise;
 }
 
-export async function highlightCode(code: string, language: HighlightLanguage): Promise<string> {
+async function highlightCode(code: string, language: HighlightLanguage): Promise<string> {
   const highlighter = await getHighlighter();
   return highlighter.codeToHtml(code, {
     lang: language === "bash" ? "bash" : "typescript",

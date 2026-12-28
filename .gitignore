@@ -15,6 +15,7 @@ test-results/
 coverage/
 .turbo/
 .claude/
+.devin/
 *.pyc
 *.tsbuildinfo
 .benchmarks/

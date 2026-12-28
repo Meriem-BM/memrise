@@ -150,63 +150,6 @@
   background-clip: content-box;
 }
 
-/* ---- React Flow dark overrides ---------------------------------- */
-.react-flow {
-  background: transparent;
-}
-.react-flow__node {
-  font-family: var(--font-mono);
-  font-size: 12px;
-  color: var(--foreground);
-  background: var(--surface);
-  border: 1px solid var(--border);
-  border-radius: 12px;
-  padding: 8px 14px;
-}
-.react-flow__node.selected,
-.react-flow__node:hover {
-  border-color: rgba(255, 255, 255, 0.5);
-  background: var(--elevated);
-}
-.react-flow__edge-path {
-  stroke: rgba(255, 255, 255, 0.35);
-  stroke-width: 1.4;
-}
-.react-flow__edge-text {
-  fill: var(--muted);
-  font-family: var(--font-mono);
-  font-size: 10px;
-}
-.react-flow__edge-textbg {
-  fill: var(--surface);
-}
-.react-flow__handle {
-  background: rgba(255, 255, 255, 0.6);
-  border: none;
-  width: 6px;
-  height: 6px;
-}
-.react-flow__controls {
-  background: var(--surface);
-  border: 1px solid var(--border);
-  border-radius: 12px;
-  overflow: hidden;
-  box-shadow: none;
-}
-.react-flow__controls-button {
-  background: var(--surface);
-  border-bottom: 1px solid var(--border);
-  color: var(--foreground);
-  fill: var(--foreground);
-}
-.react-flow__controls-button:hover {
-  background: var(--elevated);
-}
-.react-flow__attribution {
-  background: transparent;
-  color: var(--faint);
-}
-
 @media (prefers-reduced-motion: reduce) {
   *,
   *::before,

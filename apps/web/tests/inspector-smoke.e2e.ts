@@ -145,7 +145,7 @@ test("console runs a full agent turn", async ({ page }) => {
   await page.keyboard.press("Enter");
 
   await expect(
-    page.getByText("answered with Memrise · recalled 1 · learned Atlas · package_manager"),
+    page.getByText("answered with Memrise · recalled 1 · learned Atlas · package manager"),
   ).toBeVisible();
   await expect(page.getByText("Memrise on").first()).toBeVisible();
   await expect(page.getByText("Atlas uses pnpm for dependencies.").first()).toBeVisible();
@@ -156,7 +156,7 @@ test("console runs a full agent turn", async ({ page }) => {
       "Showing memory-derived relations while the projected knowledge graph is empty.",
     ),
   ).toBeVisible();
-  await expect(page.locator(".react-flow__edge-text").filter({ hasText: /^USES$/ })).toBeVisible();
+  await expect(page.locator("canvas").first()).toBeVisible();
 
   await page.getByRole("switch", { name: "Deactivate Memrise" }).click();
   await expect(page.getByRole("switch", { name: "Activate Memrise" })).toBeVisible();
@@ -175,5 +175,5 @@ test("sdk page shows quickstart snippets", async ({ page }) => {
 
   await expect(page.getByText("Give your agent a memory")).toBeVisible();
   await expect(page.getByText("Five calls. That’s the whole API.")).toBeVisible();
-  await expect(page.getByText("Retrieve — pull the right context")).toBeVisible();
+  await expect(page.getByText("Retrieve: pull the right context")).toBeVisible();
 });

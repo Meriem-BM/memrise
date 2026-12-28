@@ -98,17 +98,6 @@ class PostgresGraphSchemaRegistry:
             deduped[pack.id] = pack
         return list(deduped.values())
 
-    async def get_pack(self, pack_id: str) -> GraphSchemaPack | None:
-        async with self._session_factory() as session:
-            row = (
-                await session.scalars(
-                    select(GraphSchemaPackRow).where(GraphSchemaPackRow.id == pack_id)
-                )
-            ).first()
-            if row is None:
-                return None
-            return _pack_from_row(row)
-
     async def record_schema_candidate(
         self,
         *,

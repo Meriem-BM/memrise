@@ -130,7 +130,7 @@ export function toConsolidateBody(input: ConsolidateInput): ConsolidateBody {
   }) as ConsolidateBody;
 }
 
-export function stripUndefined<T extends Record<string, unknown>>(input: T): Partial<T> {
+function stripUndefined<T extends Record<string, unknown>>(input: T): Partial<T> {
   return Object.fromEntries(Object.entries(input).filter((entry) => entry[1] !== undefined)) as
     Partial<T> | T;
 }

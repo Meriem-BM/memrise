@@ -1,8 +1,5 @@
 from dataclasses import dataclass
-from typing import TYPE_CHECKING, Any
-
-if TYPE_CHECKING:
-    from memrise.ports.schema_registry import GraphSchemaRegistry
+from typing import Any
 
 
 @dataclass(frozen=True, slots=True)
@@ -203,12 +200,6 @@ class InMemoryGraphSchemaRegistry:
         del namespace_id, project_id
         return [pack for pack in self._packs if pack.status == "active"]
 
-    async def get_pack(self, pack_id: str) -> GraphSchemaPack | None:
-        for pack in self._packs:
-            if pack.id == pack_id:
-                return pack
-        return None
-
     async def record_schema_candidate(
         self,
         *,
@@ -229,10 +220,6 @@ class InMemoryGraphSchemaRegistry:
                 "example": example,
             }
         )
-
-
-def default_schema_registry() -> GraphSchemaRegistry:
-    return InMemoryGraphSchemaRegistry()
 
 
 def schema_pack_context(packs: list[GraphSchemaPack]) -> list[dict[str, object]]:

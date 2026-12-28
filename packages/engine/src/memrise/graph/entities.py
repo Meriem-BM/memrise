@@ -50,7 +50,6 @@ _QUERY_STOPWORDS = frozenset(
 @dataclass(frozen=True, slots=True)
 class EntityMention:
     name: str
-    type_hint: str | None = None
     stable_source_id: str | None = None
 
 
