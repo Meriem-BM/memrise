@@ -79,6 +79,32 @@ describe("MemriseClient", () => {
     expect(traces[0]?.id).toBe("ret_1");
   });
 
+  it("sends when an event happened and when a question is asked", async () => {
+    const bodies: Record<string, unknown>[] = [];
+    const client = new MemriseClient({
+      baseUrl: "http://localhost:8000",
+      apiKey: "test-key",
+      fetchImpl: async (_url, init) => {
+        bodies.push(JSON.parse(String(init?.body)));
+        return new Response("{}", { status: 200 });
+      },
+    });
+    const scope = { namespaceId: "local", agentId: "agent" };
+    const occurredAt = "2023-05-30T23:40:00Z";
+
+    await client.capture({
+      ...scope,
+      sessionId: "s",
+      events: [{ kind: "user_message", content: "hi", occurredAt }],
+    });
+    await client.respond({ ...scope, query: "When?", askedAt: "2023-06-01T00:00:00Z" });
+
+    expect(bodies[0]?.events).toEqual([
+      { kind: "user_message", content: "hi", occurred_at: occurredAt },
+    ]);
+    expect(bodies[1]?.asked_at).toBe("2023-06-01T00:00:00Z");
+  });
+
   it("calls health endpoints", async () => {
     const calls: string[] = [];
     const client = new MemriseClient({

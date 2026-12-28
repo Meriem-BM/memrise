@@ -30,6 +30,10 @@ jobs:
           exit 1
       - run: uv sync --frozen --all-packages
       - run: uv run alembic -c packages/engine/alembic.ini upgrade head
-      - run: uv run pytest tests/integration
+      - name: Latest migration can be reverted
+        run: |
+          uv run alembic -c packages/engine/alembic.ini downgrade -1
+          uv run alembic -c packages/engine/alembic.ini upgrade head
+      - run: uv run pytest tests/integration tests/contract
       - if: always()
         run: docker compose -f infra/compose.yaml down -v

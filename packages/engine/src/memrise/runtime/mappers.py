@@ -4,13 +4,11 @@ from memrise.core.graph import GraphPath
 from memrise.core.models import BackgroundJob, CanonicalMemory, RetrievalItem
 from memrise.ports.providers import TokenCounter
 from memrise.ports.repositories import MemoryStore
-from memrise.schemas.mappers import memory_to_summary
 from memrise.schemas.responses import (
     GraphEdgeSummary,
     GraphNeighborhoodResponse,
     GraphNodeSummary,
     JobSummary,
-    MemorySummary,
     RetrievalItemSummary,
     RetrievedMemory,
 )
@@ -30,10 +28,6 @@ def to_job_summary(job: BackgroundJob) -> JobSummary:
         created_at=job.created_at,
         updated_at=job.updated_at,
     )
-
-
-def to_memory_summary(memory: CanonicalMemory) -> MemorySummary:
-    return memory_to_summary(memory)
 
 
 def retrieval_item_to_summary(item: RetrievalItem) -> RetrievalItemSummary:
@@ -78,6 +72,7 @@ async def to_retrieved_memory(
         selected_for_context=selected,
         provenance_episode_ids=[source.episode_id for source in sources],
         explanation={"scope": asdict(memory.identity.scope)},
+        valid_from=memory.version.valid_from,
     )
 
 
@@ -130,9 +125,7 @@ def build_graph_neighborhood_response(
 
 __all__ = [
     "build_graph_neighborhood_response",
-    "memory_to_summary",
     "retrieval_item_to_summary",
     "to_job_summary",
-    "to_memory_summary",
     "to_retrieved_memory",
 ]

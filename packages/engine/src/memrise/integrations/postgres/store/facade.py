@@ -14,12 +14,17 @@ from memrise.core.models import (
     RetrievalItem,
     RetrievalTrace,
     Scope,
+    SimilarPair,
 )
 from memrise.integrations.postgres.store.candidate import PostgresCandidateRepository
+from memrise.integrations.postgres.store.duplicates import PostgresDuplicateRepository
 from memrise.integrations.postgres.store.episode import PostgresEpisodeRepository
 from memrise.integrations.postgres.store.graph_projection import PostgresGraphProjectionRepository
 from memrise.integrations.postgres.store.memory import PostgresMemoryRepository
+from memrise.integrations.postgres.store.memory_lifecycle import PostgresMemoryLifecycleRepository
+from memrise.integrations.postgres.store.reconciliation import PostgresReconciliationRepository
 from memrise.integrations.postgres.store.retrieval import PostgresRetrievalRepository
+from memrise.integrations.postgres.store.search import PostgresSearchRepository
 from memrise.learning.apply import MemoryApplyService
 from memrise.learning.policy import DefaultFeedbackPolicy
 from memrise.learning.reconciliation import Reconciler
@@ -46,12 +51,17 @@ class PostgresMemoryStore:
             id_generator=id_generator,
         )
         self._episodes = PostgresEpisodeRepository(session_factory)
-        self._memories = PostgresMemoryRepository(
+        self._memories = PostgresMemoryRepository(session_factory)
+        self._search = PostgresSearchRepository(
             session_factory,
-            apply_service=apply_service,
             hnsw_iterative_scan=hnsw_iterative_scan,
             hnsw_ef_search=hnsw_ef_search,
         )
+        self._reconciliation = PostgresReconciliationRepository(
+            session_factory, apply_service=apply_service
+        )
+        self._duplicates = PostgresDuplicateRepository(session_factory)
+        self._lifecycle = PostgresMemoryLifecycleRepository(session_factory)
         self._candidates = PostgresCandidateRepository(session_factory)
         self._retrievals = PostgresRetrievalRepository(session_factory, apply_service=apply_service)
         self._graph_projection = PostgresGraphProjectionRepository(
@@ -97,7 +107,7 @@ class PostgresMemoryStore:
         return await self._memories.list_memory_history(memory_id)
 
     async def list_active_scopes(self) -> list[Scope]:
-        return await self._memories.list_active_scopes()
+        return await self._lifecycle.list_active_scopes()
 
     async def list_critical_memories(
         self,
@@ -105,7 +115,7 @@ class PostgresMemoryStore:
         scope: Scope,
         limit: int,
     ) -> list[CanonicalMemory]:
-        return await self._memories.list_critical_memories(scope=scope, limit=limit)
+        return await self._search.list_critical_memories(scope=scope, limit=limit)
 
     async def search_structured(
         self,
@@ -114,17 +124,30 @@ class PostgresMemoryStore:
         query: str,
         limit: int,
     ) -> list[CanonicalMemory]:
-        return await self._memories.search_structured(scope=scope, query=query, limit=limit)
+        return await self._search.search_structured(scope=scope, query=query, limit=limit)
 
     async def get_memories_by_version_ids(
         self,
         *,
         scope: Scope,
         version_ids: list[str],
+        user_id_is_wildcard: bool = False,
+        project_id_is_wildcard: bool = False,
     ) -> list[CanonicalMemory]:
         return await self._memories.get_memories_by_version_ids(
-            scope=scope, version_ids=version_ids
+            scope=scope,
+            version_ids=version_ids,
+            user_id_is_wildcard=user_id_is_wildcard,
+            project_id_is_wildcard=project_id_is_wildcard,
         )
+
+    async def find_similar_pairs(
+        self, *, scope: Scope, floor: float, limit: int
+    ) -> list[SimilarPair]:
+        return await self._duplicates.find_similar_pairs(scope=scope, floor=floor, limit=limit)
+
+    async def save_distinct_pairs(self, pairs: list[tuple[str, str]], *, now: datetime) -> None:
+        await self._duplicates.save_distinct_pairs(pairs, now=now)
 
     async def supersede_memories_as_duplicates(
         self,
@@ -133,7 +156,7 @@ class PostgresMemoryStore:
         duplicate_version_ids: list[str],
         now: datetime,
     ) -> int:
-        return await self._memories.supersede_memories_as_duplicates(
+        return await self._duplicates.supersede_memories_as_duplicates(
             survivor_version_id=survivor_version_id,
             duplicate_version_ids=duplicate_version_ids,
             now=now,
@@ -146,7 +169,7 @@ class PostgresMemoryStore:
         query: str,
         limit: int,
     ) -> list[tuple[CanonicalMemory, float]]:
-        return await self._memories.search_lexical(scope=scope, query=query, limit=limit)
+        return await self._search.search_lexical(scope=scope, query=query, limit=limit)
 
     async def search_semantic(
         self,
@@ -155,7 +178,7 @@ class PostgresMemoryStore:
         embedding: EmbeddingVector,
         limit: int,
     ) -> list[tuple[CanonicalMemory, float]]:
-        return await self._memories.search_semantic(scope=scope, embedding=embedding, limit=limit)
+        return await self._search.search_semantic(scope=scope, embedding=embedding, limit=limit)
 
     async def find_current_memory(
         self,
@@ -177,12 +200,16 @@ class PostgresMemoryStore:
         candidate: ExtractedMemoryCandidate,
         source_episode_ids: list[str],
         embedding: EmbeddingVector,
+        explicit: bool = False,
+        occurred_at: datetime | None = None,
     ) -> ApplyCandidateOutcome:
-        return await self._memories.apply_candidate(
+        return await self._reconciliation.apply_candidate(
             scope=scope,
             candidate=candidate,
             source_episode_ids=source_episode_ids,
             embedding=embedding,
+            explicit=explicit,
+            occurred_at=occurred_at,
         )
 
     async def list_candidate_stages_for_episode(
@@ -193,8 +220,8 @@ class PostgresMemoryStore:
     async def get_candidate_stage(self, candidate_stage_id: str) -> MemoryCandidateStage | None:
         return await self._candidates.get_candidate_stage(candidate_stage_id)
 
-    async def save_candidate_stage(self, stage: MemoryCandidateStage) -> str:
-        return await self._candidates.save_candidate_stage(stage)
+    async def save_candidate_stages(self, stages: list[MemoryCandidateStage]) -> list[str]:
+        return await self._candidates.save_candidate_stages(stages)
 
     async def update_candidate_stage(
         self,
@@ -235,6 +262,9 @@ class PostgresMemoryStore:
     async def save_feedback(self, feedback: Feedback) -> float | None:
         return await self._retrievals.save_feedback(feedback)
 
+    async def retrieval_exists(self, retrieval_id: str) -> bool:
+        return await self._retrievals.retrieval_exists(retrieval_id)
+
     async def get_retrieval_items(self, retrieval_id: str) -> list[RetrievalItem]:
         return await self._retrievals.get_retrieval_items(retrieval_id)
 
@@ -250,7 +280,7 @@ class PostgresMemoryStore:
         )
 
     async def expire_due_memories(self, *, now: datetime) -> int:
-        return await self._memories.expire_due_memories(now=now)
+        return await self._lifecycle.expire_due_memories(now=now)
 
     async def decay_usefulness(
         self,
@@ -259,11 +289,11 @@ class PostgresMemoryStore:
         half_life_days: float,
         min_elapsed_seconds: int,
     ) -> int:
-        return await self._memories.decay_usefulness(
+        return await self._lifecycle.decay_usefulness(
             now=now,
             half_life_days=half_life_days,
             min_elapsed_seconds=min_elapsed_seconds,
         )
 
     async def resolve_contested(self, *, now: datetime, margin: float) -> int:
-        return await self._memories.resolve_contested(now=now, margin=margin)
+        return await self._lifecycle.resolve_contested(now=now, margin=margin)

@@ -3,7 +3,7 @@ import type { paths } from "./generated/api-types.js";
 type JobResponse =
   paths["/v1/jobs/{job_id}"]["get"]["responses"]["200"]["content"]["application/json"];
 
-export function sleep(ms: number, signal: AbortSignal | undefined): Promise<void> {
+function sleep(ms: number, signal: AbortSignal | undefined): Promise<void> {
   return new Promise((resolve, reject) => {
     if (signal?.aborted) {
       reject(new DOMException("Aborted", "AbortError"));

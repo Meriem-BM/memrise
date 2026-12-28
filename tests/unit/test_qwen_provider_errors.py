@@ -43,3 +43,9 @@ def test_other_status_reports_code() -> None:
 def test_connection_error_is_unavailable() -> None:
     err = APIConnectionError(request=_REQ)
     assert "unavailable" in str(_provider_error(err, "extraction")).lower()
+
+
+def test_used_up_free_quota_maps_to_billing_message_whatever_the_status() -> None:
+    body = {"code": "AllocationQuota.FreeTierOnly", "message": "exhausted"}
+    err = APIStatusError("exhausted", response=_resp(400), body=body)
+    assert "billing" in str(_provider_error(err, "extraction")).lower()

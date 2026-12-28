@@ -87,8 +87,9 @@ class ScriptedCompletionProvider:
         query: str,
         context: str,
         memories: list[dict[str, object]],
+        asked_at: datetime,
     ) -> AnswerResult:
-        del query, context, memories
+        del query, context, memories, asked_at
         return AnswerResult(
             answer="golden answer",
             model_name="golden",
@@ -124,10 +125,6 @@ class RecordingJobQueue:
         self.pending.append(job)
         return job.id
 
-    async def find_job_id_by_dedupe_key(self, dedupe_key: str) -> str | None:
-        del dedupe_key
-        return None
-
     async def claim_next(self, *, worker_id: str) -> BackgroundJob | None:
         del worker_id
         return self.pending.pop(0) if self.pending else None
@@ -136,10 +133,10 @@ class RecordingJobQueue:
         del job_id
         return None
 
-    async def complete(self, job_id: str) -> None:
+    async def complete(self, job_id: str, *, attempt: int | None = None) -> None:
         del job_id
 
-    async def fail(self, job_id: str, error: str) -> None:
+    async def fail(self, job_id: str, error: str, *, attempt: int | None = None) -> None:
         del job_id, error
 
 

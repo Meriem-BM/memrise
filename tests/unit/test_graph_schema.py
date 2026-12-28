@@ -4,13 +4,13 @@ import pytest
 
 from memrise.core.enums import EpisodeKind
 from memrise.core.models import Episode
-from memrise.graph.schema import (
+from memrise.graph.relations import (
     DomainRoute,
-    InMemoryGraphSchemaRegistry,
     prepare_relations,
     route_for_memory,
     validate_relations,
 )
+from memrise.graph.schema import InMemoryGraphSchemaRegistry
 from memrise.ports.providers import ExtractedGraphRelation
 from tests.mocks.memory_store import make_memory
 

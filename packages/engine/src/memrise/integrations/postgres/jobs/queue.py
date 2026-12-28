@@ -1,7 +1,7 @@
 from copy import deepcopy
 from datetime import timedelta
 
-from sqlalchemy import select
+from sqlalchemy import and_, or_, select, update
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
@@ -13,6 +13,9 @@ from memrise.integrations.postgres.schema.models import JobRow
 from memrise.integrations.postgres.session import session_scope
 from memrise.ports.ids import IdGenerator
 
+# A running job older than this belongs to a worker that crashed or lost its connection.
+DEFAULT_JOB_LEASE_SECONDS = 900.0
+
 
 class PostgresJobQueue:
     def __init__(
@@ -20,9 +23,11 @@ class PostgresJobQueue:
         session_factory: async_sessionmaker[AsyncSession],
         *,
         id_generator: IdGenerator,
+        lease_seconds: float = DEFAULT_JOB_LEASE_SECONDS,
     ) -> None:
         self._session_factory = session_factory
         self._ids = id_generator
+        self._lease = timedelta(seconds=lease_seconds)
 
     async def enqueue(
         self,
@@ -31,6 +36,10 @@ class PostgresJobQueue:
         payload: dict[str, object],
         dedupe_key: str | None = None,
     ) -> str:
+        """Add a job, or return the one already holding ``dedupe_key``.
+
+        A failed holder is revived: asking for the work again is a request to retry it.
+        """
         async with session_scope(self._session_factory) as session:
             now = utc_now()
             job_id = self._ids.new_id("job")
@@ -53,7 +62,18 @@ class PostgresJobQueue:
                 inserted_id = await session.scalar(
                     insert(JobRow)
                     .values(job_values)
-                    .on_conflict_do_nothing(index_elements=["dedupe_key"])
+                    .on_conflict_do_update(
+                        index_elements=["dedupe_key"],
+                        set_={
+                            "payload": deepcopy(payload),
+                            "status": JobStatus.PENDING.value,
+                            "attempts": 0,
+                            "run_at": now,
+                            "last_error": None,
+                            "updated_at": now,
+                        },
+                        where=JobRow.status == JobStatus.FAILED.value,
+                    )
                     .returning(JobRow.id)
                 )
                 if inserted_id is not None:
@@ -87,12 +107,34 @@ class PostgresJobQueue:
     async def claim_next(self, *, worker_id: str) -> BackgroundJob | None:
         async with session_scope(self._session_factory) as session:
             now = utc_now()
+            abandoned = and_(
+                JobRow.status == JobStatus.RUNNING.value,
+                JobRow.locked_at < now - self._lease,
+            )
+            await session.execute(
+                update(JobRow)
+                .where(abandoned, JobRow.attempts >= JobRow.max_attempts)
+                .values(
+                    status=JobStatus.FAILED.value,
+                    locked_by=None,
+                    locked_at=None,
+                    last_error="worker stopped responding on the final attempt",
+                    updated_at=now,
+                )
+            )
             row = (
                 await session.scalars(
                     select(JobRow)
                     .where(
-                        JobRow.status.in_([JobStatus.PENDING.value, JobStatus.RETRYABLE.value]),
-                        JobRow.run_at <= now,
+                        or_(
+                            and_(
+                                JobRow.status.in_(
+                                    [JobStatus.PENDING.value, JobStatus.RETRYABLE.value]
+                                ),
+                                JobRow.run_at <= now,
+                            ),
+                            abandoned,
+                        )
                     )
                     .order_by(JobRow.run_at, JobRow.created_at)
                     .with_for_update(skip_locked=True)
@@ -113,24 +155,20 @@ class PostgresJobQueue:
             row = await session.get(JobRow, job_id)
             return job_from_row(row) if row is not None else None
 
-    async def find_job_id_by_dedupe_key(self, dedupe_key: str) -> str | None:
-        async with self._session_factory() as session:
-            return await session.scalar(select(JobRow.id).where(JobRow.dedupe_key == dedupe_key))
-
-    async def complete(self, job_id: str) -> None:
+    async def complete(self, job_id: str, *, attempt: int | None = None) -> None:
         async with session_scope(self._session_factory) as session:
-            row = await session.get(JobRow, job_id)
-            if row is None:
+            row = await session.get(JobRow, job_id, with_for_update=True)
+            if row is None or not _owns_attempt(row, attempt):
                 return
             row.status = JobStatus.COMPLETED.value
             row.locked_by = None
             row.locked_at = None
             row.updated_at = utc_now()
 
-    async def fail(self, job_id: str, error: str) -> None:
+    async def fail(self, job_id: str, error: str, *, attempt: int | None = None) -> None:
         async with session_scope(self._session_factory) as session:
-            row = await session.get(JobRow, job_id)
-            if row is None:
+            row = await session.get(JobRow, job_id, with_for_update=True)
+            if row is None or not _owns_attempt(row, attempt):
                 return
             now = utc_now()
             row.status = (
@@ -143,3 +181,10 @@ class PostgresJobQueue:
             row.last_error = error[:4000]
             row.run_at = now + timedelta(seconds=2 ** max(0, row.attempts - 1))
             row.updated_at = now
+
+
+def _owns_attempt(row: JobRow, attempt: int | None) -> bool:
+    """False when the caller lost its lease and another worker took the job over."""
+    if attempt is None:
+        return True
+    return row.status == JobStatus.RUNNING.value and row.attempts == attempt

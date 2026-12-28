@@ -8,6 +8,11 @@ class MemorySettings(BaseSettings):
     database_url: str | None = Field(default=None, alias="DATABASE_URL")
     memrise_worker_id: str = Field(default="worker-1", alias="MEMRISE_WORKER_ID")
     memrise_job_poll_seconds: float = Field(default=1.0, alias="MEMRISE_JOB_POLL_SECONDS")
+    memrise_job_lease_seconds: float = Field(
+        default=900.0,
+        ge=30,
+        alias="MEMRISE_JOB_LEASE_SECONDS",
+    )
     memrise_graph_query_timeout_seconds: float = Field(
         default=2.0,
         alias="MEMRISE_GRAPH_QUERY_TIMEOUT_SECONDS",
@@ -55,10 +60,10 @@ class MemorySettings(BaseSettings):
         default="https://dashscope-us.aliyuncs.com/compatible-mode/v1",
         alias="ALIBABA_CLOUD_BASE_URL",
     )
-    alibaba_cloud_workspace_id: str | None = Field(default=None, alias="ALIBABA_CLOUD_WORKSPACE_ID")
-    alibaba_cloud_region: str = Field(default="us-virginia", alias="ALIBABA_CLOUD_REGION")
     qwen_memory_model: str = Field(default="qwen3.6-flash", alias="QWEN_MEMORY_MODEL")
     qwen_embedding_model: str = Field(default="text-embedding-v4", alias="QWEN_EMBEDDING_MODEL")
     qwen_embedding_dimensions: int = Field(default=1024, alias="QWEN_EMBEDDING_DIMENSIONS")
+    # Hybrid models think unless told not to, and bill the reasoning as output tokens.
+    qwen_enable_thinking: bool = Field(default=False, alias="QWEN_ENABLE_THINKING")
     qwen_timeout_seconds: float = Field(default=30.0, alias="QWEN_TIMEOUT_SECONDS")
     qwen_max_retries: int = Field(default=2, alias="QWEN_MAX_RETRIES")

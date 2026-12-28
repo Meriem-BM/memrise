@@ -4,14 +4,11 @@ import pytest
 
 from memrise.core.enums import GraphClaimStatus
 from memrise.core.graph import GraphClaim, GraphClaimPersistenceResult, GraphEntity
+from memrise.graph.claims import persist_graph_claims
 from memrise.graph.entities import EntityResolver
 from memrise.graph.identity import stable_claim_id, stable_entity_id
-from memrise.graph.projection import (
-    build_graph_projection,
-    build_graph_projection_from_claims,
-    persist_graph_claims,
-)
-from memrise.graph.schema import ValidatedGraphRelation
+from memrise.graph.projection import build_graph_projection, build_graph_projection_from_claims
+from memrise.graph.relations import ValidatedGraphRelation
 from memrise.ports.providers import ExtractedGraphRelation
 from tests.mocks.graph_repository import GraphRepositoryStub
 from tests.mocks.graph_services import build_graph_projection_service
@@ -212,7 +209,7 @@ async def test_upsert_entity_unions_aliases_and_keeps_identity_fields() -> None:
 
 
 def test_merge_aliases_dedupes_case_insensitively_and_keeps_order() -> None:
-    from memrise.integrations.postgres.store.graph_claims import merge_aliases
+    from memrise.integrations.postgres.store.graph_entities import merge_aliases
 
     merged = merge_aliases(["PostgreSQL", "pg"], ("postgresql", " Postgres ", "", "PG"))
 

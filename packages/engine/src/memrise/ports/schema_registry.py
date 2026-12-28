@@ -13,8 +13,6 @@ class GraphSchemaRegistry(Protocol):
         project_id: str | None = None,
     ) -> list[GraphSchemaPack]: ...
 
-    async def get_pack(self, pack_id: str) -> GraphSchemaPack | None: ...
-
     async def record_schema_candidate(
         self,
         *,

@@ -22,7 +22,3 @@ def stable_claim_id(
         f"{subject_entity_id}:{predicate}:{object_entity_id}:{memory_version_id}".encode()
     ).hexdigest()[:24]
     return f"gclm-{digest}"
-
-
-def age_node_uid(*, namespace_id: str, core_type: str, name: str) -> str:
-    return f"node-{node_identity_key(namespace_id=namespace_id, node_type=core_type, name=name)}"

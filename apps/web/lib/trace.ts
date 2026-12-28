@@ -1,6 +1,6 @@
 import type { CandidateStageSummary, JobSummary } from "memrise-memory-sdk";
 
-export type TraceDecision = "ok" | "rejected" | "pending" | "failed" | "info";
+type TraceDecision = "ok" | "rejected" | "pending" | "failed" | "info";
 
 export type TraceStep = {
   id: string;

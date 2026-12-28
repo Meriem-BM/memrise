@@ -14,6 +14,7 @@ def memory_to_summary(memory: CanonicalMemory) -> MemorySummary:
         criticality=memory.version.criticality,
         usefulness_score=memory.version.usefulness_score,
         created_at=memory.version.created_at,
+        valid_from=memory.version.valid_from,
         valid_until=memory.version.valid_until,
     )
 
@@ -29,6 +30,7 @@ def episode_to_summary(episode: Episode) -> EpisodeSummary:
         user_id=episode.user_id,
         project_id=episode.project_id,
         created_at=episode.created_at,
+        occurred_at=episode.occurred_at,
     )
 
 

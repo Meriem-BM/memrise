@@ -14,6 +14,8 @@ This repository is `memrise` (product name: Memrise), a framework-independent te
 - `apps/worker`: claims jobs and calls engine services.
 - `apps/web`: public API/SDK only, never PostgreSQL.
 
+`tests/unit/test_architecture.py` checks the import rules between these layers.
+
 ## Forbidden Patterns
 
 - No raw SQL in route modules.

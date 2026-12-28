@@ -26,17 +26,6 @@ class Scope:
     user_id: str | None = None
     project_id: str | None = None
 
-    def contains(self, other: Scope) -> bool:
-        if self.namespace_id != other.namespace_id:
-            return False
-        if self.agent_id != other.agent_id:
-            return False
-        if self.user_id is not None and other.user_id != self.user_id:
-            return False
-        if self.project_id is not None and other.project_id != self.project_id:
-            return False
-        return True
-
 
 @dataclass(frozen=True, slots=True)
 class Episode:
@@ -51,15 +40,33 @@ class Episode:
     project_id: str | None = None
     metadata: JsonObject = field(default_factory=dict)
     idempotency_key: str | None = None
+    # When it happened, if the caller said so. created_at is when it was stored.
+    occurred_at: datetime | None = None
 
     def __post_init__(self) -> None:
         require_utc(self.created_at)
+        if self.occurred_at is not None:
+            require_utc(self.occurred_at)
+
+    @property
+    def happened_at(self) -> datetime:
+        return self.occurred_at or self.created_at
 
 
 @dataclass(frozen=True, slots=True)
 class EpisodeSaveOutcome:
     episode: Episode
     created: bool
+
+
+@dataclass(frozen=True, slots=True)
+class SimilarPair:
+    """Two memory versions with close embeddings; ``left_id`` sorts before ``right_id``."""
+
+    left_id: str
+    right_id: str
+    similarity: float
+    known_distinct: bool = False
 
 
 @dataclass(frozen=True, slots=True)

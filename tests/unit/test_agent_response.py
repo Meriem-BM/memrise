@@ -1,3 +1,5 @@
+from datetime import UTC, datetime
+
 from memrise.learning.policy import DefaultFeedbackPolicy
 from memrise.ports.providers import AnswerResult
 from memrise.runtime.memory import Memrise
@@ -14,10 +16,6 @@ class JobQueueStub:
         del kwargs
         return "job-1"
 
-    async def find_job_id_by_dedupe_key(self, dedupe_key: str) -> str | None:
-        del dedupe_key
-        return None
-
     async def claim_next(self, *, worker_id: str):
         del worker_id
         return None
@@ -26,10 +24,10 @@ class JobQueueStub:
         del job_id
         return None
 
-    async def complete(self, job_id: str) -> None:
+    async def complete(self, job_id: str, *, attempt: int | None = None) -> None:
         del job_id
 
-    async def fail(self, job_id: str, error: str) -> None:
+    async def fail(self, job_id: str, error: str, *, attempt: int | None = None) -> None:
         del job_id, error
 
 
@@ -124,3 +122,14 @@ async def test_respond_can_answer_without_memory_context() -> None:
     assert completion.answer_calls[0]["query"] == "what's my name?"
     assert completion.answer_calls[0]["context"] == ""
     assert completion.answer_calls[0]["memories"] == []
+
+
+async def test_respond_tells_the_model_when_the_question_is_asked() -> None:
+    completion = MockCompletionProvider(result=no_memory_result())
+    asked_at = datetime(2023, 6, 1, tzinfo=UTC)
+
+    await _memrise(MemoryStoreStub(), completion).respond(
+        namespace_id="ns", agent_id="agent", query="How long ago?", asked_at=asked_at
+    )
+
+    assert completion.answer_calls[0]["asked_at"] == asked_at

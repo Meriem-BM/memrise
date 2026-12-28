@@ -4,7 +4,8 @@ from memrise.core.enums import JobType
 from memrise.core.errors import UnimplementedJobError
 from memrise.core.models import BackgroundJob
 from memrise.core.time import utc_now
-from memrise.graph.projection import GraphProjectionService, GraphRebuildService
+from memrise.graph.projection import GraphProjectionService
+from memrise.graph.rebuild import GraphRebuildService
 from memrise.learning.lifecycle import LifecycleService
 from memrise.ports.providers import ExtractedGraphRelation
 from memrise.ports.repositories import JobQueue, MemoryStore
@@ -83,8 +84,8 @@ class JobProcessor:
             return False
         try:
             await self.process(job)
-            await jobs.complete(job.id)
+            await jobs.complete(job.id, attempt=job.attempts)
         except Exception as exc:
-            await jobs.fail(job.id, str(exc))
+            await jobs.fail(job.id, str(exc), attempt=job.attempts)
             raise
         return True

@@ -2,8 +2,10 @@ from dataclasses import dataclass
 
 from memrise.consolidation.dedupe import MemoryDedupeService
 from memrise.consolidation.session_consolidation import SessionConsolidationService
-from memrise.graph.projection import GraphProjectionService, GraphRebuildService
+from memrise.graph.projection import GraphProjectionService
+from memrise.graph.rebuild import GraphRebuildService
 from memrise.learning.lifecycle import LifecycleService
+from memrise.ports.clock import Clock
 from memrise.ports.graph_repository import GraphRepository
 from memrise.ports.graph_store import GraphClaimStore
 from memrise.ports.providers import CompletionProvider, EmbeddingProvider, Reranker, TokenCounter
@@ -25,7 +27,7 @@ class RuntimeServices:
     retrieval: RetrievalService
     explain: ExplanationService
     job_processor: JobProcessor
-    clock: SystemClock
+    clock: Clock
     ids: UuidGenerator
     lifecycle: LifecycleService
 

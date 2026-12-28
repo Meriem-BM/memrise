@@ -1,6 +1,10 @@
+from dataclasses import replace
 from datetime import UTC, datetime
 
-from memrise.consolidation.session_consolidation import SessionConsolidationService
+from memrise.consolidation.session_consolidation import (
+    EXISTING_MEMORY_LIMIT,
+    SessionConsolidationService,
+)
 from memrise.core.enums import Criticality, EpisodeKind, MemoryType
 from memrise.core.models import Episode
 from memrise.ports.providers import ConsolidationResult, ExtractedMemoryCandidate
@@ -23,10 +27,6 @@ class JobQueueStub:
         del kwargs
         return "job-1"
 
-    async def find_job_id_by_dedupe_key(self, dedupe_key: str) -> str | None:
-        del dedupe_key
-        return None
-
     async def claim_next(self, *, worker_id: str):
         del worker_id
         return None
@@ -35,10 +35,10 @@ class JobQueueStub:
         del job_id
         return None
 
-    async def complete(self, job_id: str) -> None:
+    async def complete(self, job_id: str, *, attempt: int | None = None) -> None:
         del job_id
 
-    async def fail(self, job_id: str, error: str) -> None:
+    async def fail(self, job_id: str, error: str, *, attempt: int | None = None) -> None:
         del job_id, error
 
 
@@ -161,3 +161,90 @@ async def test_consolidation_passes_existing_memories_to_model() -> None:
     call = provider.consolidation_calls[0]
     existing = call["existing_memories"]
     assert isinstance(existing, list) and len(existing) == 1
+
+
+async def test_consolidation_keeps_users_apart() -> None:
+    store = MemoryStoreStub()
+    alice = replace(_episode("ep_a", "Alice prefers dark mode."), user_id="alice")
+    bob = replace(_episode("ep_b", "Bob prefers light mode."), user_id="bob")
+    store.episodes = {episode.id: episode for episode in (alice, bob)}
+    provider = MockCompletionProvider(result=no_memory_result())
+    service = _service(store, provider)
+
+    def sent() -> list[list[str]]:
+        calls: list[list[str]] = []
+        for call in provider.consolidation_calls:
+            episodes = call["episodes"]
+            assert isinstance(episodes, list)
+            calls.append([str(episode["id"]) for episode in episodes])
+        return calls
+
+    await service.consolidate_session(_request().model_copy(update={"user_id": "bob"}), NOW)
+    assert sent() == [["ep_b"]]
+
+    provider.consolidation_calls.clear()
+    await service.consolidate_session(_request().model_copy(update={"user_id": None}), NOW)
+    assert sent() == [["ep_a"], ["ep_b"]]
+
+
+async def test_consolidated_memory_belongs_to_the_episode_user() -> None:
+    store = MemoryStoreStub()
+    episode = _episode("ep_1", "Clearing the cache before deploy fixed it.")
+    store.episodes = {episode.id: episode}
+    provider = MockCompletionProvider(
+        result=no_memory_result(),
+        consolidation=ConsolidationResult(
+            candidates=[_candidate(content=episode.content, evidence_quote=episode.content)],
+            model_name="mock",
+            prompt_version="consolidation_v1",
+        ),
+    )
+    request = _request().model_copy(update={"user_id": None, "project_id": None})
+
+    await _service(store, provider).consolidate_session(request, NOW)
+
+    assert [memory.identity.user_id for memory in store.memories] == ["user"]
+
+
+async def test_large_scope_sends_only_related_memories() -> None:
+    memories = [
+        make_memory(
+            memory_id=f"mem_{index}",
+            version_id=f"v{index}",
+            key=f"k{index}",
+            embedding=[0.1, 0.2, 0.3 + index / 1000],
+            embedding_model="mock-embedding",
+        )
+        for index in range(EXISTING_MEMORY_LIMIT + 20)
+    ]
+    store = MemoryStoreStub(memories=memories)
+    store.episodes = {"ep_1": _episode("ep_1", "Clearing the cache fixed it.")}
+    provider = MockCompletionProvider(result=no_memory_result())
+
+    await _service(store, provider).consolidate_session(_request(), NOW)
+
+    (call,) = provider.consolidation_calls
+    sent = call["existing_memories"]
+    assert isinstance(sent, list)
+    assert 0 < len(sent) <= EXISTING_MEMORY_LIMIT
+
+
+async def test_consolidation_dates_episodes_and_conclusions() -> None:
+    said_at = datetime(2023, 5, 30, tzinfo=UTC)
+    store = MemoryStoreStub()
+    quote = "Clearing the cache fixed it."
+    store.episodes = {"ep_1": replace(_episode("ep_1", quote), occurred_at=said_at)}
+    provider = MockCompletionProvider(
+        result=no_memory_result(),
+        consolidation=ConsolidationResult(
+            candidates=[_candidate(content="Clear the cache first.", evidence_quote=quote)],
+            model_name="mock",
+            prompt_version="consolidation_v2",
+        ),
+    )
+
+    await _service(store, provider).consolidate_session(_request(), NOW)
+
+    (sent,) = provider.consolidation_calls[0]["episodes"]  # type: ignore[misc]
+    assert sent["occurred_at"] == "Tuesday 2023-05-30 00:00 UTC"
+    assert [memory.version.valid_from for memory in store.memories] == [said_at]

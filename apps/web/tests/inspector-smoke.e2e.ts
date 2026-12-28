@@ -10,7 +10,7 @@ test("console runs a full agent turn", async ({ page }) => {
         body: JSON.stringify({
           answer: "I do not know from this turn alone.",
           model_name: "qwen3.6-flash",
-          prompt_version: "agent_answer_v1",
+          prompt_version: "agent_answer_v2",
           memory_enabled: false,
           retrieval: null,
         }),
@@ -23,7 +23,7 @@ test("console runs a full agent turn", async ({ page }) => {
       body: JSON.stringify({
         answer: "Atlas uses pnpm for dependencies.",
         model_name: "qwen3.6-flash",
-        prompt_version: "agent_answer_v1",
+        prompt_version: "agent_answer_v2",
         memory_enabled: true,
         retrieval: {
           retrieval_id: "retrieval_1",
@@ -145,18 +145,18 @@ test("console runs a full agent turn", async ({ page }) => {
   await page.keyboard.press("Enter");
 
   await expect(
-    page.getByText("answered with Memrise · recalled 1 · learned Atlas · package_manager"),
+    page.getByText("answered with Memrise · recalled 1 · learned Atlas · package manager"),
   ).toBeVisible();
   await expect(page.getByText("Memrise on").first()).toBeVisible();
   await expect(page.getByText("Atlas uses pnpm for dependencies.").first()).toBeVisible();
-  await expect(page.getByText("qwen3.6-flash · agent_answer_v1 · Memrise on")).toBeVisible();
+  await expect(page.getByText("qwen3.6-flash · agent_answer_v2 · Memrise on")).toBeVisible();
   await expect(page.getByText("lexical")).toBeVisible();
   await expect(
     page.getByText(
       "Showing memory-derived relations while the projected knowledge graph is empty.",
     ),
   ).toBeVisible();
-  await expect(page.locator(".react-flow__edge-text").filter({ hasText: /^USES$/ })).toBeVisible();
+  await expect(page.locator("canvas").first()).toBeVisible();
 
   await page.getByRole("switch", { name: "Deactivate Memrise" }).click();
   await expect(page.getByRole("switch", { name: "Activate Memrise" })).toBeVisible();
@@ -175,5 +175,5 @@ test("sdk page shows quickstart snippets", async ({ page }) => {
 
   await expect(page.getByText("Give your agent a memory")).toBeVisible();
   await expect(page.getByText("Five calls. That’s the whole API.")).toBeVisible();
-  await expect(page.getByText("Retrieve — pull the right context")).toBeVisible();
+  await expect(page.getByText("Retrieve: pull the right context")).toBeVisible();
 });

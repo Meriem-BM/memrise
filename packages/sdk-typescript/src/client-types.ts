@@ -10,6 +10,8 @@ export interface CaptureEventInput {
   kind: CaptureBody["events"][number]["kind"];
   content: string;
   metadata?: Record<string, unknown>;
+  /** When it happened, as an ISO 8601 time with a timezone. Defaults to now. */
+  occurredAt?: string;
 }
 
 export interface CaptureInput {
@@ -47,6 +49,8 @@ export interface RememberInput {
   sourceEpisodeMetadata?: Record<string, unknown>;
   graphRelations?: GraphRelationInput[];
   validUntil?: string;
+  /** When the fact became true, as an ISO 8601 time with a timezone. Defaults to now. */
+  occurredAt?: string;
 }
 
 export interface RetrieveInput {
@@ -72,6 +76,8 @@ export interface RespondInput {
   limit?: RespondBody["limit"];
   graphHops?: RespondBody["graph_hops"];
   useMemory?: RespondBody["use_memory"];
+  /** When the question is asked, as an ISO 8601 time with a timezone. Defaults to now. */
+  askedAt?: string;
 }
 
 export interface FeedbackInput {

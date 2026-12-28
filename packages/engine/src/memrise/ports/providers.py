@@ -1,10 +1,11 @@
-from datetime import UTC, datetime
+from datetime import datetime
 from enum import StrEnum
 from typing import Protocol
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 from memrise.core.enums import Criticality, MemoryOperation, MemoryType
+from memrise.core.time import parse_utc_timestamp
 
 
 class EpisodeDurability(StrEnum):
@@ -95,18 +96,13 @@ class ExtractedMemoryCandidate(BaseModel):
     def validate_valid_until(cls, value: str | None) -> str | None:
         if value is None:
             return None
-        candidate = value.replace("Z", "+00:00")
-        parsed = datetime.fromisoformat(candidate)
-        if parsed.tzinfo is None:
-            msg = "valid_until must include a timezone"
-            raise ValueError(msg)
-        return parsed.astimezone(UTC).isoformat()
+        return parse_utc_timestamp(value).isoformat()
 
 
 class ExtractionResult(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
-    schema_version: str = Field(default="memory_extraction_v1")
+    schema_version: str = Field(default="memory_extraction_v2")
     classification: EpisodeClassification
     candidates: list[ExtractedMemoryCandidate] = Field(default_factory=list, max_length=20)
     model_name: str
@@ -130,7 +126,7 @@ class EmbeddingVector(BaseModel):
 class ConsolidationResult(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
-    schema_version: str = Field(default="consolidation_v1")
+    schema_version: str = Field(default="consolidation_v2")
     candidates: list[ExtractedMemoryCandidate] = Field(default_factory=list, max_length=20)
     model_name: str
     prompt_version: str
@@ -204,6 +200,7 @@ class CompletionProvider(Protocol):
         query: str,
         context: str,
         memories: list[dict[str, object]],
+        asked_at: datetime,
     ) -> AnswerResult: ...
 
 

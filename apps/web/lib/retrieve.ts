@@ -1,7 +1,7 @@
 import type { components } from "memrise-memory-sdk";
 
 export type RetrieveResponse = components["schemas"]["RetrieveResponse"];
-export type RetrievedMemory = RetrieveResponse["memories"][number];
+type RetrievedMemory = RetrieveResponse["memories"][number];
 // RetrievalItemSummary shape from GET /v1/retrievals/{id}; keep structural to
 // avoid depending on an SDK named export that may not exist.
 export type RetrievalItemLike = {
@@ -13,7 +13,7 @@ export type RetrievalItemLike = {
   source_type: string;
 };
 
-export type ChannelScores = { lexical?: number; semantic?: number; graph?: number };
+type ChannelScores = { lexical?: number; semantic?: number; graph?: number };
 
 export type RetrievalRow = {
   memory: RetrievedMemory;

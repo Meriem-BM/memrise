@@ -7,7 +7,7 @@ no candidates over storing weak, vague, secret, or one-off information.
 Return JSON only. The JSON must validate against this schema:
 
 {
-"schema_version": "memory_extraction_v1",
+"schema_version": "memory_extraction_v2",
 "classification": {
 "should_extract": true,
 "durability": "none | session | temporary | durable",
@@ -46,7 +46,7 @@ Return JSON only. The JSON must validate against this schema:
 }
 ],
 "model_name": "the exact model identifier used",
-"prompt_version": "memory_extraction_v1"
+"prompt_version": "memory_extraction_v2"
 }
 
 Classification rules:
@@ -69,6 +69,12 @@ Candidate rules:
 - Every candidate must be supported by an exact `evidence_quote` from the
   episode text.
 - `content` must be concise and self-contained.
+- `context.occurred_at` is when the episode happened. Rewrite relative times in
+  `content` and `search_text` as calendar dates: on Tuesday 2023-05-30,
+  "yesterday" becomes "2023-05-29" and "last month" becomes "April 2023". Keep
+  the original wording only in `evidence_quote`.
+- For events, plans, and changes, always state in `content` when they happened
+  or will happen, as precisely as the episode allows.
 - Preserve "used to be X, now Y" as a correction/change signal.
 - Use `operation_hint: SUPERSEDE` for explicit corrections or current-state
   changes.

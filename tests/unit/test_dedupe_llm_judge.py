@@ -2,11 +2,11 @@ from datetime import UTC, datetime
 
 from memrise.consolidation.dedupe import MemoryDedupeService
 from memrise.consolidation.duplicates import (
-    clusters_from_confirmed_pairs,
-    find_duplicate_candidate_pairs,
+    cluster_duplicates,
+    pairs_to_judge,
 )
 from memrise.core.enums import MemoryStatus
-from tests.mocks.memory_store import MemoryStoreStub, make_memory
+from tests.mocks.memory_store import MemoryStoreStub, make_memory, similar_pairs
 from tests.mocks.providers import MockCompletionProvider
 
 NOW = datetime(2026, 7, 6, tzinfo=UTC)
@@ -33,8 +33,9 @@ def test_candidate_pairs_only_in_uncertain_band() -> None:
     c = _mem("c", subject="s", key="k3", vector=[0.996, 0.09])  # cos ~1.0
     d = _mem("d", subject="s", key="k4", vector=[0.0, 1.0])  # cos 0.0
 
-    pairs = find_duplicate_candidate_pairs([a, b, c, d])
-    ids = {(p.left.version.id, p.right.version.id) for p in pairs}
+    memories = [a, b, c, d]
+    pairs = pairs_to_judge(memories, similar_pairs(memories, floor=0.45))
+    ids = {(left.version.id, right.version.id) for left, right in pairs}
     assert ("a", "b") in ids  # cos 0.6, inside [0.45, 0.85)
     assert ("a", "c") not in ids  # cos ~1.0, above ceiling -> auto-merges instead
     assert ("a", "d") not in ids  # cos 0.0, below floor -> unrelated
@@ -45,7 +46,7 @@ def test_clusters_from_confirmed_pairs_builds_components() -> None:
     b = _mem("b", subject="s", key="k2", vector=[0.6, 0.8], confidence=0.7)
     c = _mem("c", subject="s", key="k3", vector=[0.5, 0.86], confidence=0.6)
     # a~b and b~c confirmed -> one component {a,b,c}, survivor = strongest (a).
-    clusters = clusters_from_confirmed_pairs([a, b, c], {("a", "b"), ("b", "c")})
+    clusters = cluster_duplicates([a, b, c], links=[("a", "b"), ("b", "c")], distinct=set())
     assert len(clusters) == 1
     assert clusters[0].survivor.version.id == "a"
     assert {d.version.id for d in clusters[0].duplicates} == {"b", "c"}
@@ -81,3 +82,32 @@ async def test_dedupe_service_keeps_pairs_the_judge_rejects() -> None:
 
     assert await service.run(NOW) == 0
     assert all(m.version.status == MemoryStatus.ACTIVE for m in store.memories)
+
+
+async def test_rejected_pair_is_judged_only_once() -> None:
+    a = _mem("a", subject="x", key="k1", vector=[1.0, 0.0])
+    b = _mem("b", subject="y", key="k2", vector=[0.6, 0.8])
+    store = MemoryStoreStub(memories=[a, b])
+    judge = MockCompletionProvider(result=None, equivalent_pairs=set())  # type: ignore[arg-type]
+    service = MemoryDedupeService(store=store, completion_provider=judge)
+
+    await service.run(NOW)
+    await service.run(NOW)
+
+    assert len(judge.judge_calls) == 1
+
+
+async def test_rejected_pair_is_not_merged_through_a_third_memory() -> None:
+    a = _mem("a", subject="x", key="k1", vector=[1.0, 0.0, 0.0], confidence=0.95)
+    b = _mem("b", subject="y", key="k2", vector=[0.8, 0.6, 0.0], confidence=0.9)
+    c = _mem("c", subject="z", key="k3", vector=[0.5, 0.667, 0.553], confidence=0.8)
+    store = MemoryStoreStub(memories=[a, b, c])
+    judge = MockCompletionProvider(
+        result=None,  # type: ignore[arg-type]
+        equivalent_pairs={("a", "b"), ("b", "c")},
+    )
+
+    assert await MemoryDedupeService(store=store, completion_provider=judge).run(NOW) == 1
+
+    live = {m.version.id for m in store.memories if m.version.status == MemoryStatus.ACTIVE}
+    assert live == {"a", "c"}

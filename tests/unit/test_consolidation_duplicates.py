@@ -1,10 +1,15 @@
 from datetime import UTC, datetime
 
-from memrise.consolidation.duplicates import find_duplicate_clusters
+from memrise.consolidation.duplicates import (
+    MERGE_SIMILARITY_THRESHOLD,
+    DuplicateCluster,
+    merge_clusters,
+    pairs_to_judge,
+)
 from memrise.consolidation.session_consolidation import SessionConsolidationService
 from memrise.core.enums import MemoryStatus
-from memrise.core.models import Scope
-from tests.mocks.memory_store import MemoryStoreStub, make_memory
+from memrise.core.models import CanonicalMemory, Scope
+from tests.mocks.memory_store import MemoryStoreStub, make_memory, similar_pairs
 
 NOW = datetime(2026, 7, 5, tzinfo=UTC)
 MODEL = "mock-embedding"
@@ -22,6 +27,10 @@ def _mem(version_id: str, *, subject: str, key: str, vector: list[float], **kwar
     )
 
 
+def _merge(memories: list[CanonicalMemory]) -> list[DuplicateCluster]:
+    return merge_clusters(memories, similar_pairs(memories, floor=MERGE_SIMILARITY_THRESHOLD))
+
+
 def test_find_duplicate_clusters_groups_near_identical() -> None:
     a = _mem("memv_a", subject="lockfile", key="rule", vector=[1.0, 0.0, 0.0], confidence=0.9)
     b = _mem(
@@ -29,7 +38,7 @@ def test_find_duplicate_clusters_groups_near_identical() -> None:
     )
     distinct = _mem("memv_c", subject="pm", key="choice", vector=[0.0, 1.0, 0.0], confidence=0.8)
 
-    clusters = find_duplicate_clusters([a, b, distinct])
+    clusters = _merge([a, b, distinct])
 
     assert len(clusters) == 1
     cluster = clusters[0]
@@ -48,7 +57,6 @@ def test_find_duplicate_clusters_uses_single_linkage() -> None:
     c = _mem("memv_c", subject="gen_lock", key="edits", vector=[0.76604, 0.64279], confidence=0.6)
 
     # Sanity: A~C is below the default threshold while A~B and B~C are above it.
-    from memrise.consolidation.duplicates import MERGE_SIMILARITY_THRESHOLD
     from memrise.core.embeddings import cosine_similarity
 
     va, vb, vc = a.version.embedding, b.version.embedding, c.version.embedding
@@ -57,26 +65,11 @@ def test_find_duplicate_clusters_uses_single_linkage() -> None:
     assert cosine_similarity(va, vb) >= MERGE_SIMILARITY_THRESHOLD
     assert cosine_similarity(vb, vc) >= MERGE_SIMILARITY_THRESHOLD
 
-    clusters = find_duplicate_clusters([a, b, c])
+    clusters = _merge([a, b, c])
 
     assert len(clusters) == 1
     assert clusters[0].survivor.version.id == "memv_a"
     assert {d.version.id for d in clusters[0].duplicates} == {"memv_b", "memv_c"}
-
-
-def test_find_duplicate_clusters_ignores_cross_model_and_cross_scope() -> None:
-    a = _mem("memv_a", subject="s", key="k", vector=[1.0, 0.0])
-    other_model = make_memory(
-        memory_id="mem_b",
-        version_id="memv_b",
-        subject="s2",
-        key="k2",
-        embedding=[1.0, 0.0],
-        embedding_model="different-model",
-    )
-    other_scope = _mem("memv_c", subject="s3", key="k3", vector=[1.0, 0.0], project_id="other")
-
-    assert find_duplicate_clusters([a, other_model, other_scope]) == []
 
 
 async def test_merge_duplicates_supersedes_weaker_members() -> None:
@@ -126,3 +119,17 @@ async def test_merge_duplicates_preserves_distinct_facts() -> None:
     # Contradictory / distinct facts are never merged; they stay for the contest path.
     assert superseded == 0
     assert all(memory.version.status == MemoryStatus.ACTIVE for memory in store.memories)
+
+
+def test_merge_never_crosses_differing_values() -> None:
+    thirty = _mem("v30", subject="Atlas", key="a", vector=[1.0, 0.0], content="Timeout is 30s")
+    sixty = _mem("v60", subject="Atlas", key="b", vector=[1.0, 0.0], content="Timeout is 60s")
+    npm = _mem("vnpm", subject="Atlas", key="c", vector=[0.0, 1.0], content="Atlas uses npm")
+    pnpm = _mem("vpnpm", subject="Atlas", key="d", vector=[0.0, 1.0], content="Atlas uses pnpm")
+
+    assert _merge([thirty, sixty, npm, pnpm]) == []
+
+    # A changed word may still be a synonym, so the judge sees it. A changed number never is.
+    memories = [thirty, sixty, npm, pnpm]
+    pairs = pairs_to_judge(memories, similar_pairs(memories, floor=0.45))
+    assert [{left.version.id, right.version.id} for left, right in pairs] == [{"vnpm", "vpnpm"}]

@@ -1,7 +1,8 @@
 from dataclasses import dataclass
 
 
-@dataclass(frozen=True, slots=True)
+# Not frozen or slotted: Python sets __traceback__ on exceptions while they propagate.
+@dataclass(eq=False)
 class ApiError(Exception):
     code: str
     message: str

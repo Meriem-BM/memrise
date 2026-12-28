@@ -60,6 +60,7 @@ class EpisodeRow(Base):
     metadata_: Mapped[dict[str, Any]] = mapped_column("metadata", JSONB, default=dict)
     idempotency_key: Mapped[str | None] = mapped_column(String(512), nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), index=True)
+    occurred_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
 
 
 class MemoryRow(Base):
@@ -167,6 +168,26 @@ class MemoryVersionRow(Base):
     )
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), index=True)
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), index=True)
+
+
+class DistinctMemoryPairRow(Base):
+    """Two versions judged to state different facts, stored once in C collation order."""
+
+    __tablename__ = "distinct_memory_pairs"
+    __table_args__ = (
+        CheckConstraint(
+            'left_version_id collate "C" < right_version_id collate "C"',
+            name="ck_distinct_memory_pairs_order",
+        ),
+    )
+
+    left_version_id: Mapped[str] = mapped_column(
+        ForeignKey("memory_versions.id", ondelete="CASCADE"), primary_key=True
+    )
+    right_version_id: Mapped[str] = mapped_column(
+        ForeignKey("memory_versions.id", ondelete="CASCADE"), primary_key=True, index=True
+    )
+    judged_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
 
 
 class MemorySourceRow(Base):
@@ -318,27 +339,6 @@ class JobRow(Base):
     dedupe_key: Mapped[str | None] = mapped_column(String(512), nullable=True, unique=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), index=True)
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), index=True)
-
-
-class ModelInvocationRow(Base):
-    __tablename__ = "model_invocations"
-    __table_args__ = (
-        CheckConstraint(
-            "status in ('succeeded','failed','retryable')", name="ck_model_invocations_status"
-        ),
-    )
-
-    id: Mapped[str] = mapped_column(String(80), primary_key=True)
-    purpose: Mapped[str] = mapped_column(String(128), index=True)
-    provider: Mapped[str] = mapped_column(String(128))
-    model: Mapped[str] = mapped_column(String(256))
-    prompt_version: Mapped[str] = mapped_column(String(128))
-    input_tokens: Mapped[int | None] = mapped_column(Integer, nullable=True)
-    output_tokens: Mapped[int | None] = mapped_column(Integer, nullable=True)
-    latency_ms: Mapped[int] = mapped_column(Integer)
-    status: Mapped[str] = mapped_column(String(64), index=True)
-    error_code: Mapped[str | None] = mapped_column(String(128), nullable=True)
-    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), index=True)
 
 
 class GraphEntityRow(Base):

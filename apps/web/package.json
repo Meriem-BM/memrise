@@ -16,7 +16,6 @@
   },
   "dependencies": {
     "@tanstack/react-query": "5.101.2",
-    "@xyflow/react": "12.11.1",
     "clsx": "2.1.1",
     "d3-force": "^3.0.0",
     "lucide-react": "1.23.0",

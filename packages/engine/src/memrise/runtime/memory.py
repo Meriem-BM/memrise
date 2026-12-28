@@ -1,11 +1,12 @@
 from __future__ import annotations
 
 import asyncio
+from datetime import datetime
 from typing import Any
 
+from memrise.consolidation.session_consolidation import consolidation_job_key
 from memrise.core.enums import (
     Criticality,
-    EpisodeKind,
     FeedbackOutcome,
     FeedbackSource,
     JobStatus,
@@ -13,32 +14,30 @@ from memrise.core.enums import (
     MemoryStatus,
     MemoryType,
 )
-from memrise.core.graph import GraphSearchRequest, clamp_graph_depth
-from memrise.core.models import BackgroundJob, CanonicalMemory, Episode, Feedback
+from memrise.core.errors import RetrievalNotFoundError
+from memrise.core.models import BackgroundJob, CanonicalMemory, Episode, Feedback, Scope
 from memrise.core.time import utc_now
-from memrise.graph.projection import GraphProjectionService, GraphRebuildService
+from memrise.graph.projection import GraphProjectionService
+from memrise.graph.rebuild import GraphRebuildService
 from memrise.ports.graph_repository import GraphRepository
 from memrise.ports.graph_store import GraphClaimStore
 from memrise.ports.providers import (
     CompletionProvider,
     EmbeddingProvider,
-    ExtractedGraphRelation,
-    ExtractedMemoryCandidate,
     Reranker,
     TokenCounter,
 )
 from memrise.ports.repositories import FeedbackPolicy, JobQueue, MemoryStore
 from memrise.ports.schema_registry import GraphSchemaRegistry
+from memrise.read.graph_neighborhood import GraphNeighborhoodService
 from memrise.read.ranking import RankingConfig
 from memrise.runtime.factory import build_runtime_services
 from memrise.runtime.mappers import (
     build_graph_neighborhood_response,
     retrieval_item_to_summary,
     to_job_summary,
-    to_memory_summary,
     to_retrieved_memory,
 )
-from memrise.runtime.scope import scope_from_namespace_agent
 from memrise.runtime.settings import MemorySettings
 from memrise.schemas.mappers import (
     candidate_stage_to_summary,
@@ -99,7 +98,6 @@ class Memrise:
         self._graph_claim_store = graph_claim_store
         self._feedback_policy = feedback_policy
         self._token_counter = token_counter
-        self._embedding_provider = embedding_provider
         self._completion_provider = completion_provider
         services = build_runtime_services(
             store=store,
@@ -123,6 +121,9 @@ class Memrise:
         self._clock = services.clock
         self._ids = services.ids
         self._lifecycle = services.lifecycle
+        self._graph_neighborhood = GraphNeighborhoodService(
+            store=store, graph_repository=graph_repository
+        )
 
     @classmethod
     def from_env(cls) -> Memrise:
@@ -177,6 +178,7 @@ class Memrise:
                 kind=event.kind,
                 content=event.content,
                 metadata=event.metadata,
+                occurred_at=event.occurred_at,
                 created_at=self._clock.now(),
                 idempotency_key=request.idempotency_key,
             )
@@ -206,6 +208,7 @@ class Memrise:
         source_episode_metadata: dict[str, Any] | None = None,
         graph_relations: list[dict[str, object]] | None = None,
         valid_until: str | None = None,
+        occurred_at: datetime | None = None,
     ) -> RememberResponse:
         request = RememberRequest.model_validate(
             {
@@ -226,76 +229,10 @@ class Memrise:
                 "source_episode_metadata": source_episode_metadata or {},
                 "graph_relations": graph_relations or [],
                 "valid_until": valid_until,
+                "occurred_at": occurred_at,
             }
         )
-        scope = scope_from_namespace_agent(
-            namespace_id=request.namespace_id,
-            agent_id=request.agent_id,
-            user_id=request.user_id,
-            project_id=request.project_id,
-        )
-        source_episode_id: str | None = None
-        source_episode_ids: list[str] = []
-        if request.source_episode_content:
-            source_episode_id = self._ids.new_id("episode")
-            episode = Episode(
-                id=source_episode_id,
-                namespace_id=request.namespace_id,
-                agent_id=request.agent_id,
-                user_id=request.user_id,
-                session_id=f"structured:{source_episode_id}",
-                project_id=request.project_id,
-                kind=EpisodeKind.ENVIRONMENT_OBSERVATION,
-                content=request.source_episode_content,
-                metadata=request.source_episode_metadata,
-                created_at=self._clock.now(),
-            )
-            await self._store.save_episode(episode)
-            source_episode_ids.append(source_episode_id)
-        candidate = ExtractedMemoryCandidate(
-            type=request.type,
-            subject=request.subject,
-            key=request.key,
-            content=request.content,
-            structured_value=request.structured_value,
-            confidence=request.confidence,
-            importance=request.importance,
-            criticality=request.criticality,
-            operation_hint=None,
-            valid_until=request.valid_until,
-            evidence_quote=request.source_episode_content or request.content,
-            graph_relations=[
-                ExtractedGraphRelation(
-                    source=relation.source,
-                    relation=relation.relation,
-                    target=relation.target,
-                    source_type=relation.source_type,
-                    target_type=relation.target_type,
-                )
-                for relation in request.graph_relations
-            ],
-        )
-        embedding = await self._embedding_provider.embed(request.content)
-        apply_outcome = await self._store.apply_candidate(
-            scope=scope,
-            candidate=candidate,
-            source_episode_ids=source_episode_ids,
-            embedding=embedding,
-        )
-        memory = apply_outcome.memory
-        if memory is None:
-            existing = await self._store.find_current_memory(
-                scope=scope,
-                subject=request.subject,
-                key=request.key,
-            )
-            if existing is None:
-                msg = "structured memory was rejected and no current memory exists"
-                raise RuntimeError(msg)
-            memory = existing
-        await self._store.schedule_graph_projection(
-            memory=memory, relations=candidate.graph_relations
-        )
+        memory, source_episode_id = await self._write.remember(request, self._clock.now())
         return RememberResponse(
             memory=memory_to_summary(memory), source_episode_id=source_episode_id
         )
@@ -326,7 +263,7 @@ class Memrise:
                 "graph_hops": graph_hops,
             }
         )
-        scope = scope_from_namespace_agent(
+        scope = Scope(
             namespace_id=request.namespace_id,
             agent_id=request.agent_id,
             user_id=request.user_id,
@@ -363,6 +300,7 @@ class Memrise:
         limit: int = 10,
         graph_hops: int = 1,
         use_memory: bool = True,
+        asked_at: datetime | None = None,
     ) -> AgentRespondResponse:
         request = AgentRespondRequest.model_validate(
             {
@@ -376,13 +314,16 @@ class Memrise:
                 "limit": limit,
                 "graph_hops": graph_hops,
                 "use_memory": use_memory,
+                "asked_at": asked_at,
             }
         )
+        asked = request.asked_at or self._clock.now()
         if not request.use_memory:
             answer = await self._completion_provider.answer_question(
                 query=request.query,
                 context="",
                 memories=[],
+                asked_at=asked,
             )
             return AgentRespondResponse(
                 answer=answer.answer,
@@ -391,7 +332,7 @@ class Memrise:
                 memory_enabled=False,
                 retrieval=None,
             )
-        retrieval = await self.retrieve(**request.model_dump(exclude={"use_memory"}))
+        retrieval = await self.retrieve(**request.model_dump(exclude={"use_memory", "asked_at"}))
         answer = await self._completion_provider.answer_question(
             query=retrieval.query,
             context=retrieval.context,
@@ -399,6 +340,7 @@ class Memrise:
                 memory.model_dump(mode="json")
                 for memory in [*retrieval.critical, *retrieval.memories]
             ],
+            asked_at=asked,
         )
         return AgentRespondResponse(
             answer=answer.answer,
@@ -477,10 +419,15 @@ class Memrise:
                 "project_id": project_id,
             }
         )
+        episodes = await self._store.list_session_episodes(
+            namespace_id=request.namespace_id,
+            agent_id=request.agent_id,
+            session_id=request.session_id,
+        )
         job_id = await self._jobs.enqueue(
             job_type=JobType.CONSOLIDATE_SESSION,
             payload=request.model_dump(exclude_none=True),
-            dedupe_key=f"consolidate:{request.namespace_id}:{request.agent_id}:{request.session_id}",
+            dedupe_key=consolidation_job_key(request, episodes),
         )
         return ConsolidateResponse(job_id=job_id, accepted=True)
 
@@ -494,7 +441,7 @@ class Memrise:
         status: MemoryStatus | None = None,
     ) -> list[MemorySummary]:
         memories = await self._store.list_active_memories(
-            scope=scope_from_namespace_agent(
+            scope=Scope(
                 namespace_id=namespace_id,
                 agent_id=agent_id,
                 user_id=user_id,
@@ -537,6 +484,8 @@ class Memrise:
         ]
 
     async def get_retrieval(self, retrieval_id: str) -> RetrievalDetail:
+        if not await self._store.retrieval_exists(retrieval_id):
+            raise RetrievalNotFoundError(retrieval_id)
         items = await self._store.get_retrieval_items(retrieval_id)
         return RetrievalDetail(
             retrieval_id=retrieval_id,
@@ -588,21 +537,14 @@ class Memrise:
         project_id: str | None = None,
         hops: int = 1,
     ) -> GraphNeighborhoodResponse:
-        del agent_id, user_id
-        if query and query.startswith("node-"):
-            paths = await self._graph_repository.get_neighborhood(
-                node_uid=query,
-                namespace_id=namespace_id,
-                depth=clamp_graph_depth(hops),
-            )
-        else:
-            paths = await self._graph_repository.search(
-                GraphSearchRequest(
-                    namespace_id=namespace_id,
-                    query=query or "",
-                    depth=clamp_graph_depth(hops),
-                )
-            )
+        paths = await self._graph_neighborhood.find_paths(
+            namespace_id=namespace_id,
+            agent_id=agent_id,
+            user_id=user_id,
+            project_id=project_id,
+            query=query or "",
+            hops=hops,
+        )
         return build_graph_neighborhood_response(paths, project_id=project_id)
 
     async def wait_for_job(
@@ -655,4 +597,4 @@ class Memrise:
         )
 
 
-__all__ = ["Memrise", "to_job_summary", "to_memory_summary"]
+__all__ = ["Memrise", "to_job_summary"]

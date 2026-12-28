@@ -40,14 +40,11 @@ class DedupingJobQueueStub:
         del job_id
         return None
 
-    async def complete(self, job_id: str) -> None:
+    async def complete(self, job_id: str, *, attempt: int | None = None) -> None:
         del job_id
 
-    async def fail(self, job_id: str, error: str) -> None:
+    async def fail(self, job_id: str, error: str, *, attempt: int | None = None) -> None:
         del job_id, error
-
-    async def find_job_id_by_dedupe_key(self, dedupe_key: str) -> str | None:
-        return self.jobs.get(dedupe_key)
 
 
 def _episode(

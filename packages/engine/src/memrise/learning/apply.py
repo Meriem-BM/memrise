@@ -5,7 +5,11 @@ from memrise.core.embeddings import cosine_similarity
 from memrise.core.enums import MemoryOperation, MemoryStatus
 from memrise.core.models import CanonicalMemory, Feedback, Scope
 from memrise.learning.policy import clamp_usefulness
-from memrise.learning.reconciliation import Reconciler, reconcile_skip_reason_from_text
+from memrise.learning.reconciliation import (
+    Reconciler,
+    candidate_may_differ,
+    reconcile_skip_reason_from_text,
+)
 from memrise.ports.ids import IdGenerator
 from memrise.ports.providers import EmbeddingVector, ExtractedMemoryCandidate
 from memrise.ports.repositories import FeedbackPolicy
@@ -35,6 +39,7 @@ class NewVersionPlan:
     supersede_existing_status: MemoryStatus | None
     new_version_status: MemoryStatus
     source_episode_ids: list[str]
+    valid_from: datetime
     valid_until: datetime | None
     now: datetime
 
@@ -66,14 +71,28 @@ class MemoryApplyService:
         source_episode_ids: list[str],
         embedding: EmbeddingVector,
         now: datetime,
+        latest_version_number: int = 0,
+        restates_existing: bool = False,
+        explicit: bool = False,
+        occurred_at: datetime | None = None,
     ) -> CandidateApplyPlan | None:
-        decision = self._reconciler.decide(candidate=candidate, existing=existing, now=now)
+        """Plan how one candidate changes memory.
+
+        ``latest_version_number`` is the highest version of the existing memory, which can
+        be above ``existing`` when an older version won a contest. ``restates_existing``
+        marks a neighbour matched by similarity: it may be reinforced, never replaced.
+        """
+        decision = self._reconciler.decide(
+            candidate=candidate, existing=existing, now=now, explicit=explicit
+        )
         operation = decision.operation
         if operation == MemoryOperation.CONTEST and _is_paraphrase_of(
             existing=existing,
             candidate=candidate,
             embedding=embedding,
         ):
+            operation = MemoryOperation.REINFORCE
+        if restates_existing and operation != MemoryOperation.NOOP:
             operation = MemoryOperation.REINFORCE
         if operation == MemoryOperation.NOOP:
             return None
@@ -87,6 +106,15 @@ class MemoryApplyService:
                 ),
             )
 
+        valid_from = min(occurred_at or now, now)
+        if (
+            existing is not None
+            and operation != MemoryOperation.ADD
+            and valid_from < existing.version.valid_from
+        ):
+            # Imported late: what is stored already describes a later moment.
+            return None
+
         valid_until = (
             datetime.fromisoformat(candidate.valid_until).astimezone(UTC)
             if candidate.valid_until
@@ -99,14 +127,19 @@ class MemoryApplyService:
             supersede_existing_status = None
             memory_id = self._ids.new_id("mem")
         else:
-            version_number = existing.version.version_number + 1
+            version_number = max(existing.version.version_number, latest_version_number) + 1
             supersedes_version_id = existing.version.id
-            supersede_existing_version_id = existing.version.id
-            supersede_existing_status = (
-                MemoryStatus.CONTESTED
-                if operation == MemoryOperation.CONTEST
-                else MemoryStatus.SUPERSEDED
-            )
+            if operation == MemoryOperation.ADD:
+                # History stays as recorded; the new version only links back to it.
+                supersede_existing_version_id = None
+                supersede_existing_status = None
+            else:
+                supersede_existing_version_id = existing.version.id
+                supersede_existing_status = (
+                    MemoryStatus.CONTESTED
+                    if operation == MemoryOperation.CONTEST
+                    else MemoryStatus.SUPERSEDED
+                )
             memory_id = existing.identity.id
 
         new_version_status = (
@@ -124,6 +157,7 @@ class MemoryApplyService:
                 supersede_existing_status=supersede_existing_status,
                 new_version_status=new_version_status,
                 source_episode_ids=list(source_episode_ids),
+                valid_from=valid_from,
                 valid_until=valid_until,
                 now=now,
             ),
@@ -135,8 +169,13 @@ class MemoryApplyService:
         candidate: ExtractedMemoryCandidate,
         existing: CanonicalMemory | None,
         now: datetime,
+        explicit: bool = False,
     ) -> str:
-        decision = self._reconciler.decide(candidate=candidate, existing=existing, now=now)
+        decision = self._reconciler.decide(
+            candidate=candidate, existing=existing, now=now, explicit=explicit
+        )
+        if decision.operation != MemoryOperation.NOOP:
+            return "reconcile:older_than_current"
         return reconcile_skip_reason_from_text(decision.reason)
 
     def new_version_id(self) -> str:
@@ -167,6 +206,8 @@ def _is_paraphrase_of(
     if candidate.operation_hint == MemoryOperation.CONTEST:
         return False
     if candidate.structured_value and existing.version.structured_value:
+        return False
+    if candidate_may_differ(existing, candidate):
         return False
     return (
         cosine_similarity(embedding.values, existing.version.embedding)

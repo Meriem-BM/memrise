@@ -73,6 +73,14 @@ SET r.status = 'superseded', r.valid_until = $valid_until
 RETURN count(r) AS superseded_count
 """
 
+RETIRE_EDGES_FOR_CLAIMS = """
+MATCH ()-[r]->()
+WHERE r.status = 'active'
+  AND r.claim_id IN $claim_ids
+SET r.status = 'superseded', r.valid_until = $now
+RETURN count(r) AS retired_count
+"""
+
 UPDATE_EDGE_USEFULNESS = """
 MATCH ()-[r {uid: $edge_uid}]->()
 SET r.usefulness_score = $usefulness_score
