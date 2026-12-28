@@ -169,6 +169,26 @@ class MemoryVersionRow(Base):
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), index=True)
 
 
+class DistinctMemoryPairRow(Base):
+    """Two versions judged to state different facts, stored once in C collation order."""
+
+    __tablename__ = "distinct_memory_pairs"
+    __table_args__ = (
+        CheckConstraint(
+            'left_version_id collate "C" < right_version_id collate "C"',
+            name="ck_distinct_memory_pairs_order",
+        ),
+    )
+
+    left_version_id: Mapped[str] = mapped_column(
+        ForeignKey("memory_versions.id", ondelete="CASCADE"), primary_key=True
+    )
+    right_version_id: Mapped[str] = mapped_column(
+        ForeignKey("memory_versions.id", ondelete="CASCADE"), primary_key=True, index=True
+    )
+    judged_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+
+
 class MemorySourceRow(Base):
     __tablename__ = "memory_sources"
 

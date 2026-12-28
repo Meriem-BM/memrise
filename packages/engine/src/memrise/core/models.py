@@ -63,6 +63,16 @@ class EpisodeSaveOutcome:
 
 
 @dataclass(frozen=True, slots=True)
+class SimilarPair:
+    """Two memory versions with close embeddings; ``left_id`` sorts before ``right_id``."""
+
+    left_id: str
+    right_id: str
+    similarity: float
+    known_distinct: bool = False
+
+
+@dataclass(frozen=True, slots=True)
 class ApplyCandidateOutcome:
     memory: CanonicalMemory | None = None
     skip_reason: str | None = None

@@ -1,6 +1,7 @@
 from copy import deepcopy
 from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime
+from itertools import combinations
 
 from memrise.consolidation.duplicates import MERGE_SIMILARITY_THRESHOLD
 from memrise.core.embeddings import cosine_similarity
@@ -27,6 +28,7 @@ from memrise.core.models import (
     RetrievalItem,
     RetrievalTrace,
     Scope,
+    SimilarPair,
 )
 from memrise.core.text import normalize_lookup
 from memrise.learning.apply import MemoryApplyService
@@ -139,6 +141,7 @@ class MemoryStoreStub:
     jobs: list[BackgroundJob] = field(default_factory=list)
     graph_projection_jobs: list[str] = field(default_factory=list)
     candidate_stages: dict[str, MemoryCandidateStage] = field(default_factory=dict)
+    distinct_pairs: set[frozenset[str]] = field(default_factory=set)
     id_generator: IdGenerator = field(default_factory=UuidGenerator)
 
     def _apply_service(self) -> MemoryApplyService:
@@ -331,6 +334,20 @@ class MemoryStoreStub:
         self.memories = [
             memory if item.version.id == memory.version.id else item for item in self.memories
         ]
+
+    async def find_similar_pairs(
+        self, *, scope: Scope, floor: float, limit: int
+    ) -> list[SimilarPair]:
+        active = [
+            memory
+            for memory in self._live_scope_memories(scope)
+            if memory.identity.scope == scope and memory.version.status == MemoryStatus.ACTIVE
+        ]
+        return similar_pairs(active, floor=floor, distinct=self.distinct_pairs)[:limit]
+
+    async def save_distinct_pairs(self, pairs: list[tuple[str, str]], *, now: datetime) -> None:
+        del now
+        self.distinct_pairs.update(frozenset(pair) for pair in pairs)
 
     async def supersede_memories_as_duplicates(
         self,
@@ -891,3 +908,22 @@ class ExplanationMemoryStore(MemoryStoreStub):
 
     async def list_memory_sources(self, memory_version_id: str) -> list[MemorySource]:
         return list(self.sources_by_version_id.get(memory_version_id, []))
+
+
+def similar_pairs(
+    memories: list[CanonicalMemory],
+    *,
+    floor: float,
+    distinct: set[frozenset[str]] | None = None,
+) -> list[SimilarPair]:
+    """Brute-force counterpart of the PostgreSQL duplicate search."""
+    pairs: list[SimilarPair] = []
+    for left, right in combinations(sorted(memories, key=lambda item: item.version.id), 2):
+        a, b = left.version, right.version
+        if a.embedding is None or b.embedding is None or a.embedding_model != b.embedding_model:
+            continue
+        similarity = cosine_similarity(a.embedding, b.embedding)
+        if similarity >= floor:
+            known = frozenset((a.id, b.id)) in (distinct or set())
+            pairs.append(SimilarPair(a.id, b.id, similarity, known_distinct=known))
+    return sorted(pairs, key=lambda pair: pair.similarity, reverse=True)

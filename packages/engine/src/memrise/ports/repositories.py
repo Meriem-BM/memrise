@@ -14,6 +14,7 @@ from memrise.core.models import (
     RetrievalItem,
     RetrievalTrace,
     Scope,
+    SimilarPair,
 )
 from memrise.ports.providers import (
     EmbeddingVector,
@@ -87,6 +88,16 @@ class MemoryStore(Protocol):
         embedding: EmbeddingVector,
         limit: int,
     ) -> list[tuple[CanonicalMemory, float]]: ...
+
+    async def find_similar_pairs(
+        self, *, scope: Scope, floor: float, limit: int
+    ) -> list[SimilarPair]:
+        """Pairs of active memories in exactly this scope, most similar first."""
+        ...
+
+    async def save_distinct_pairs(self, pairs: list[tuple[str, str]], *, now: datetime) -> None:
+        """Remember that these versions state different facts. Versions never change wording."""
+        ...
 
     async def supersede_memories_as_duplicates(
         self,
