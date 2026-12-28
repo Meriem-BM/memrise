@@ -341,27 +341,6 @@ class JobRow(Base):
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), index=True)
 
 
-class ModelInvocationRow(Base):
-    __tablename__ = "model_invocations"
-    __table_args__ = (
-        CheckConstraint(
-            "status in ('succeeded','failed','retryable')", name="ck_model_invocations_status"
-        ),
-    )
-
-    id: Mapped[str] = mapped_column(String(80), primary_key=True)
-    purpose: Mapped[str] = mapped_column(String(128), index=True)
-    provider: Mapped[str] = mapped_column(String(128))
-    model: Mapped[str] = mapped_column(String(256))
-    prompt_version: Mapped[str] = mapped_column(String(128))
-    input_tokens: Mapped[int | None] = mapped_column(Integer, nullable=True)
-    output_tokens: Mapped[int | None] = mapped_column(Integer, nullable=True)
-    latency_ms: Mapped[int] = mapped_column(Integer)
-    status: Mapped[str] = mapped_column(String(64), index=True)
-    error_code: Mapped[str | None] = mapped_column(String(128), nullable=True)
-    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), index=True)
-
-
 class GraphEntityRow(Base):
     __tablename__ = "graph_entities"
     __table_args__ = (
